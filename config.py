@@ -33,11 +33,11 @@ TIMEZONE = "Africa/Accra"
 
 # ---------- Attendance geofence ----------
 # Decimal-degree coordinates (e.g. 5.6037, -0.1870). Attendance stays disabled until set.
-OFFICE_LATITUDE = 6.677228
-OFFICE_LONGITUDE =  -1.566090
-ATTENDANCE_RADIUS_METERS = 290040
+OFFICE_LATITUDE = 5.567989
+OFFICE_LONGITUDE = -0.206333
+ATTENDANCE_RADIUS_METERS = 300000
 # Optional absolute attendance-page URL for the QR code. Blank uses the current page URL.
-ATTENDANCE_APP_URL = ""
+ATTENDANCE_APP_URL = "https://geotechsystems.streamlit.app/Sign_Attendance"
 
 # ---------- Data ----------
 DATA_DIR = str(BASE_DIR / "data")
