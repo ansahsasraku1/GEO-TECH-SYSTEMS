@@ -1,0 +1,39 @@
+import unittest
+
+import config
+
+
+class RolePermissionTests(unittest.TestCase):
+    def test_national_service_role_has_read_only_operational_pages(self):
+        role = config.ROLE_NATIONAL_SERVICE
+
+        self.assertIn(role, config.ROLES)
+        self.assertIn("my_account", config.ROLE_PAGES[config.ROLE_RECEPTIONIST])
+        self.assertIn("my_account", config.ROLE_PAGES[config.ROLE_WORKSHOP])
+        self.assertIn("my_account", config.ROLE_PAGES[config.ROLE_MANAGER])
+        self.assertIn("my_account", config.ROLE_PAGES[config.ROLE_ADMIN])
+        self.assertEqual(
+            set(config.ROLE_PAGES[role]),
+            {
+                "reception", "workshop", "manager",
+                "my_attendance", "sign_attendance", "my_account",
+            },
+        )
+        self.assertNotIn("admin", config.ROLE_PAGES[role])
+        self.assertNotIn("send_email", config.ROLE_PAGES[role])
+        self.assertIn("send_email", config.ROLE_PAGES[config.ROLE_RECEPTIONIST])
+        self.assertIn("send_email", config.ROLE_PAGES[config.ROLE_MANAGER])
+        self.assertIn("send_email", config.ROLE_PAGES[config.ROLE_ADMIN])
+        self.assertNotIn("send_email", config.ROLE_PAGES[config.ROLE_WORKSHOP])
+        self.assertIn("forgot_pin", config.PUBLIC_PAGES)
+
+    def test_departments_are_separate_from_roles(self):
+        self.assertIn("Accounting", config.DEPARTMENTS)
+        self.assertIn("Sales", config.DEPARTMENTS)
+        self.assertIn("National Service / Interns", config.DEPARTMENTS)
+        self.assertNotIn("Accounting", config.ROLES)
+        self.assertNotIn("Sales", config.ROLES)
+
+
+if __name__ == "__main__":
+    unittest.main()

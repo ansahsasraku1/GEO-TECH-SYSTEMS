@@ -1,0 +1,126 @@
+# Company branding, office coordinates, and application settings
+"""Central settings for the company app. Edit the values here, nowhere else."""
+import os
+from pathlib import Path
+
+import streamlit as st
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def get_secret(name: str, default: str = "") -> str:
+    """Read a setting from the environment or Streamlit secrets."""
+    value = os.getenv(name)
+    if value is not None:
+        return value
+    try:
+        return str(st.secrets.get(name, default))
+    except (FileNotFoundError, RuntimeError):
+        return default
+
+
+# ---------- Company branding ----------
+COMPANY_NAME = "GEO-TECH SYSTEMS LTD."          # <-- change me
+PAGE_ICON = str(BASE_DIR / "assets" / "logo.jpg")
+# Replace assets/logo.jpg with your logo, then update this path if the filename changes.
+LOGO_PATH = str(BASE_DIR / "assets" / "logo.jpg")
+PRIMARY_COLOR = "#0B3C8C"                   # blue
+ACCENT_COLOR = "#D32F2F"                    # red
+SECONDARY_COLOR = "#FFFFFF"                 # white
+
+# ---------- Time ----------
+TIMEZONE = "Africa/Accra"
+
+# ---------- Attendance geofence ----------
+# Decimal-degree coordinates (e.g. 5.6037, -0.1870). Attendance stays disabled until set.
+OFFICE_LATITUDE = 6.677228
+OFFICE_LONGITUDE =  -1.566090
+ATTENDANCE_RADIUS_METERS = 290040
+# Optional absolute attendance-page URL for the QR code. Blank uses the current page URL.
+ATTENDANCE_APP_URL = ""
+
+# ---------- Data ----------
+DATA_DIR = str(BASE_DIR / "data")
+
+# ---------- Login ----------
+PIN_MIN_LENGTH = 4
+PIN_MAX_LENGTH = 8
+DEFAULT_ADMIN = {
+    "username": "admin",
+    "full_name": "System Administrator",
+}
+
+# ---------- Roles ----------
+ROLE_RECEPTIONIST = "Receptionist"
+ROLE_WORKSHOP = "Workshop"
+ROLE_MANAGER = "Manager"
+ROLE_ADMIN = "Administrator"
+ROLE_NATIONAL_SERVICE = "National Service / Intern"
+ROLES = [
+    ROLE_RECEPTIONIST,
+    ROLE_WORKSHOP,
+    ROLE_MANAGER,
+    ROLE_ADMIN,
+    ROLE_NATIONAL_SERVICE,
+]
+
+DEPARTMENT_UNASSIGNED = "Unassigned"
+DEPARTMENTS = [
+    "Administration",
+    "Reception",
+    "Workshop",
+    "Management",
+    "Accounting",
+    "Sales",
+    "National Service / Interns",
+]
+
+# ---------- Jobs ----------
+REASON_TYPES = ["Repair", "General Repair", "Annual Service", "3-Month Service"]
+
+STATUS_AWAITING = "Awaiting Collection"     # logged at reception, workshop must collect
+STATUS_QUEUE = "Waiting / In Queue"
+STATUS_STARTED = "Work Started"
+STATUS_FINISHED = "Finished"                # locked, returned to reception
+JOB_STATUSES = [STATUS_AWAITING, STATUS_QUEUE, STATUS_STARTED, STATUS_FINISHED]
+
+# ---------- Pages ----------
+# key -> file (relative to app.py), page title, optional icon
+PAGE_REGISTRY = {
+    "reception":       {"file": "pages/1_Reception.py",        "title": "Reception",        "icon": None},
+    "workshop":        {"file": "pages/2_Workshop.py",         "title": "Workshop",         "icon": None},
+    "manager":         {"file": "pages/3_Manager.py",          "title": "Manager",          "icon": None},
+    "admin":           {"file": "pages/4_Admin.py",            "title": "Admin",            "icon": None},
+    "send_email":      {"file": "pages/10_Send_Email.py",      "title": "Send Email",       "icon": None},
+    "my_attendance":   {"file": "pages/5_My_Attendance.py",    "title": "My Attendance",    "icon": None},
+    "sign_attendance": {"file": "pages/6_Sign_Attendance.py",  "title": "Sign Attendance",  "icon": None},
+    "my_account":      {"file": "pages/8_My_Account.py",       "title": "My Account",       "icon": None},
+    "forgot_pin":      {"file": "pages/9_Forgot_PIN.py",       "title": "Forgot PIN",       "icon": None},
+    # "track":         {"file": "pages/7_Track_Instrument.py", "title": "Track Instrument", "icon": None},
+}
+
+# Which pages each role sees after login (order = sidebar order)
+ROLE_PAGES = {
+    ROLE_RECEPTIONIST: ["reception", "send_email", "my_attendance", "sign_attendance", "my_account"],
+    ROLE_WORKSHOP:     ["workshop", "my_attendance", "sign_attendance", "my_account"],
+    ROLE_MANAGER:      ["manager", "send_email", "my_attendance", "sign_attendance", "my_account"],
+    ROLE_ADMIN:        ["admin", "manager", "send_email", "my_attendance", "sign_attendance", "my_account"],
+    ROLE_NATIONAL_SERVICE: [
+        "reception", "workshop", "manager",
+        "my_attendance", "sign_attendance", "my_account",
+    ],
+}
+
+# Pages anyone can open without logging in
+PUBLIC_PAGES = [
+    "sign_attendance",
+    "forgot_pin",
+    # "track",  # Temporarily hidden.
+]
+
+
+# ---------- Welcome page carousel ----------
+CAROUSEL_DIR = str(BASE_DIR / "assets" / "carousel")
+CAROUSEL_OPACITY = 0.2            # 0.35 = 35%
+CAROUSEL_SECONDS_PER_IMAGE = 6
+CAROUSEL_HEIGHT_PX = 360
