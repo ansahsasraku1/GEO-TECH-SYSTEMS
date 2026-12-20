@@ -1,10 +1,13 @@
+import html
+
 import streamlit as st
 
+import brand_art
 import config
 from reminders import render_global_reminder_status
 from styles import apply_theme
-from utils import attendance, attendance_qr, auth, geolocation, storage, ui
-from ui_components import render_company_footer, render_hero_banner, render_tile_grid
+from utils import activity, attendance, attendance_qr, auth, geolocation, messages, storage, ui
+from ui_components import open_item, render_company_footer, render_nav_bar
 
 st.set_page_config(
     page_title=config.COMPANY_NAME,
@@ -13,6 +16,18 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 apply_theme()
+import importlib  # noqa: E402
+
+import styles_brand  # noqa: E402
+import styles_type  # noqa: E402
+
+# Reloaded on every run so a long-running app never shows a stale design.
+# Typography comes last so it has the final word on fonts.
+st.markdown(
+    f"<style>{importlib.reload(styles_brand).brand_css()}"
+    f"{importlib.reload(styles_type).type_css()}</style>",
+    unsafe_allow_html=True,
+)
 
 
 @st.cache_resource
@@ -23,10 +38,16 @@ def _init_storage():
 
 @st.dialog("Staff Login")
 def _show_login_dialog():
+    _login_form("dialog", show_cancel=True)
+
+
+def _login_form(where: str, show_cancel: bool = False):
+    """Username + PIN form with the automatic attendance check (used on the landing
+    page and in the Staff Login dialog)."""
     location = None
     location_error = ""
     if config.OFFICE_LATITUDE is not None and config.OFFICE_LONGITUDE is not None:
-        location_result = geolocation.capture_location(key="login_attendance_location")
+        location_result = geolocation.capture_location(key=f"login_attendance_location_{where}")
         location = getattr(location_result, "location", None)
         location_error = getattr(location_result, "error", "")
         reading, location_message = geolocation.attendance_reading(
@@ -36,22 +57,28 @@ def _show_login_dialog():
             config.ATTENDANCE_RADIUS_METERS,
         )
         if reading:
-            st.success(f"{location_message} Signing in after successful login.")
-        elif location_error:
-            st.warning(f"Attendance will be skipped: {location_error}")
-        else:
-            st.info(f"Attendance will be checked automatically: {location_message}")
+            st.markdown(f"<div class='gt-loc ok'>{html.escape(location_message)} "
+                        "Your attendance is signed when you log in.</div>", unsafe_allow_html=True)
+        elif not location_error and where == "dialog":
+            st.markdown(f"<div class='gt-loc'>{html.escape(location_message)}</div>",
+                        unsafe_allow_html=True)
     else:
         reading = None
         location_message = "Office coordinates are not configured."
         st.warning("App login will work, but automatic attendance is unavailable until office coordinates are set.")
 
-    with st.form("login_form"):
-        username = st.text_input("Username")
-        pin = st.text_input("PIN", type="password", max_chars=config.PIN_MAX_LENGTH)
-        login_col, cancel_col = st.columns(2)
-        submitted = login_col.form_submit_button("Log in", type="primary")
-        cancel = cancel_col.form_submit_button("Cancel")
+    with st.form(f"login_form_{where}", border=False):
+        username = st.text_input("Username", placeholder="e.g. kmensah")
+        pin = st.text_input("PIN", type="password", max_chars=config.PIN_MAX_LENGTH,
+                            placeholder="4 to 8 digits")
+        if show_cancel:
+            login_col, cancel_col = st.columns(2)
+            submitted = login_col.form_submit_button("Log in", type="primary", width="stretch")
+            cancel = cancel_col.form_submit_button("Cancel", width="stretch")
+        else:
+            submitted = st.form_submit_button("Log in", type="primary", icon=":material/login:",
+                                              width="stretch")
+            cancel = False
     if cancel:
         st.session_state["open_login_dialog"] = False
         st.rerun(scope="app")
@@ -63,6 +90,8 @@ def _show_login_dialog():
         else:
             if user:
                 st.session_state["open_login_dialog"] = False
+                activity.record("Login", "Logged in", f"{user['username']} logged in "
+                                f"({geolocation.device_type()}).", actor=user)
                 if reading:
                     distance_m, accuracy_m = reading
                     try:
@@ -89,6 +118,12 @@ def _show_login_dialog():
                     )
                 st.rerun(scope="app")
             else:
+                activity.record(
+                    "Login", "Failed login",
+                    f"Wrong username or PIN entered for '{(username or '').strip()[:40]}'.",
+                    actor={"user_id": "", "username": (username or "").strip()[:40],
+                           "full_name": "Unknown visitor", "role": ""},
+                )
                 st.error("Wrong username or PIN, or the account is inactive.")
 
 
@@ -99,9 +134,44 @@ def _request_login_dialog():
 
 # ---------- Pages defined in this file ----------
 def login_page():
-    st.caption("Staff can sign in using the button on the banner.")
-    with st.expander("Staff Attendance QR code", expanded=False):
-        attendance_qr.render_attendance_qr()
+    """Landing page: one card that fits a laptop screen. Brand panel on the left,
+    sign-in form on the right."""
+    items = {item["key"]: item for item in _navigation_items(None, pages)}
+    with st.container(key="landing2"):
+        brand_col, form_col = st.columns([1.35, 1], gap="small")
+        with brand_col:
+            with st.container(key="brandpanel"):
+                logo = ui.logo_uri()
+                logo_img = f'<img src="{logo}" alt="">' if logo else ""
+                st.markdown(
+                    f"<div class='gt-flyer-brand'>{logo_img}<span>{html.escape(config.COMPANY_NAME)}</span></div>"
+                    "<div class='gt-bp-title'>Survey equipment, serviced and <span class='gt-nowrap'>field-ready.</span>"
+                    "<span class='rule'></span></div>"
+                    "<div class='gt-bp-text'>Reception, workshop jobs, attendance and customer "
+                    "follow-up in one place.</div>",
+                    unsafe_allow_html=True,
+                )
+                brand_art.render_flyer_art(config.BASE_DIR / "assets" / "carousel", compact=True)
+        with form_col:
+            with st.container(key="signin"):
+                st.markdown(
+                    "<div class='gt-si-title'>Staff sign in</div>"
+                    "<div class='gt-si-text'>Use your username and PIN.</div>",
+                    unsafe_allow_html=True,
+                )
+                _login_form("landing")
+                with st.container(horizontal=True, gap="small", key="signin_links"):
+                    if "sign_attendance" in items and st.button(
+                        "Sign attendance only", key="landing_sign_attendance", type="secondary",
+                        icon=NAV_ICONS["sign_attendance"],
+                    ):
+                        open_item(items["sign_attendance"])
+                    with st.popover("QR code", icon=":material/qr_code_2:"):
+                        attendance_qr.render_attendance_qr()
+                    if "forgot_pin" in items and st.button(
+                        "Forgot PIN?", key="landing_forgot_pin", type="tertiary",
+                    ):
+                        open_item(items["forgot_pin"])
     render_company_footer(config.COMPANY_NAME)
 
 
@@ -134,9 +204,14 @@ def _navigation_items(current, pages):
             "forgot_pin": "Recover your PIN using a code sent to your registered phone.",
             "track": "Customer-facing instrument status.",
         }
+        label = info["title"]
+        if key == "messages" and current is not None:
+            count = messages.unread_count(current["user_id"])
+            if count:
+                label = f"{label} ({count})"
         specs.append({
             "key": key,
-            "label": info["title"],
+            "label": label,
             "description": descriptions.get(key, "Open this section."),
             "navigation_path": info["file"],
         })
@@ -209,44 +284,132 @@ def build_pages(user):
 
 
 # ---------- Header shown on every page ----------
-def render_header(current, pages):
+NAV_ICONS = {
+    "login": ":material/login:",
+    "home": ":material/home:",
+    "reception": ":material/support_agent:",
+    "workshop": ":material/build:",
+    "manager": ":material/insights:",
+    "admin": ":material/admin_panel_settings:",
+    "send_email": ":material/mail:",
+    "my_attendance": ":material/event_available:",
+    "sign_attendance": ":material/how_to_reg:",
+    "home": ":material/home:",
+    "messages": ":material/forum:",
+    "my_account": ":material/account_circle:",
+    "forgot_pin": ":material/lock_reset:",
+    "track": ":material/local_shipping:",
+    "welcome": ":material/waving_hand:",
+}
+
+
+def _log_out_button(key: str = "header_log_out", width: str = "content"):
+    if st.button("Log out", key=key, type="secondary", icon=":material/logout:", width=width):
+        activity.record("Login", "Logged out", "Ended the session.")
+        auth.logout()
+        st.rerun()
+
+
+def _staff_login_button(key: str, login_item, width: str = "content"):
+    if st.button("Staff Login", key=key, type="primary", icon=NAV_ICONS["login"], width=width):
+        open_item(login_item)
+
+
+POPUP_SECONDS = 8
+
+
+@st.fragment(run_every=POPUP_SECONDS)
+def _message_popups(user) -> None:
+    """Pop up new messages on screen while the person is using the app."""
+    try:
+        new = messages.unread(user["user_id"])
+    except storage.StorageError:
+        return
+    shown = st.session_state.setdefault("_msg_popped", set())
+    fresh = new[~new["msg_id"].isin(shown)]
+    if fresh.empty:
+        return
+    for m in fresh.tail(3).to_dict("records"):
+        to_all = " to everyone" if m["recipient_id"] == messages.EVERYONE else ""
+        preview = m["body"] if len(m["body"]) <= 140 else m["body"][:137] + "..."
+        text = f"**{m['sender_name']}**{to_all}: {preview}"
+        try:
+            st.toast(text, icon=":material/forum:", duration="long")
+        except TypeError:                       # older Streamlit without duration
+            st.toast(text, icon=":material/forum:")
+    if len(fresh) > 3:
+        st.toast(f"You have {len(fresh) - 3} more new messages. Open Messages to read them.",
+                 icon=":material/mark_chat_unread:")
+    shown.update(fresh["msg_id"])
+
+
+def render_header(current, pages, active_title=None):
     if current:
         subtitle = f"Welcome, {current['full_name']} · {current['role']}"
     else:
-        subtitle = "Welcome. Please log in."
+        subtitle = "Staff portal · Please log in"
 
-    with st.container(key="topbar"):          # this container floats at the top while scrolling
-        ui.top_bar(config.COMPANY_NAME, subtitle)
+    items = [
+        {**item, "icon": NAV_ICONS.get(item["key"])}
+        for item in _navigation_items(current, pages)
+    ]
 
-    items = _navigation_items(current, pages)
     if current is None:
-        action_items = [
-            {**item, "description": ""}
-            for item in items
-            if item["key"] in {"login", "sign_attendance"}
+        # Public pages: "Home" returns to the landing page; Staff Login still opens the dialog.
+        login_item = next((i for i in items if i["key"] == "login"), None)
+        nav_items = [
+            {**i, "key": "home", "label": "Home", "icon": NAV_ICONS["home"], "on_click": None}
+            if i["key"] == "login" else i
+            for i in items
         ]
-        items = [item for item in items if item["key"] not in {"login", "sign_attendance"}]
-        render_hero_banner(
-            config.BASE_DIR / "assets" / "carousel",
-            title="Surveying equipment service and support",
-            action_items=action_items,
-        )
+        active_label = "Home" if active_title == "Login" else active_title
+        show_nav = active_title != "Login"           # the landing page has its own sign-in card
+        if login_item:
+            trailing = lambda: _staff_login_button("main_nav_staff_login", login_item)
+            mobile_trailing = lambda: _staff_login_button("mobile_nav_staff_login", login_item, "stretch")
+        else:
+            trailing = mobile_trailing = None
     else:
-        render_hero_banner(
-            config.BASE_DIR / "assets" / "carousel",
-            title="Surveying equipment service and support",
+        nav_items = items
+        # Labels can carry a count, e.g. "Messages (3)": match on the page title.
+        active_label = next(
+            (i["label"] for i in items
+             if i["label"] == active_title or i["label"].startswith(f"{active_title} (")),
+            active_title,
         )
+        show_nav = True
+        trailing = _log_out_button
+        mobile_trailing = lambda: _log_out_button("header_log_out_mobile", "stretch")
 
-    if items:
-        render_tile_grid(items, state_key="active_page", columns=4)
-    if current and st.button("Log out", key="header_log_out"):
-        auth.logout()
-        st.rerun()
-    st.divider()
+    with st.container(key="topbar"):          # sticky header (see styles.py)
+        with st.container(key="topbar_row", horizontal=True, vertical_alignment="center", gap="small"):
+            ui.top_bar(config.COMPANY_NAME, subtitle)
+            if show_nav:
+                with st.container(key="mobile_nav"):          # phones only
+                    # Keyed by the current page so the menu closes after navigating.
+                    with st.popover("Menu", icon=":material/menu:", key=f"mobile_menu_{active_label}"):
+                        render_nav_bar(
+                            nav_items,
+                            key="mobile_nav_list",
+                            active_label=active_label,
+                            trailing=mobile_trailing,
+                            horizontal=False,
+                            show_help=False,
+                        )
+        if show_nav:                                         # tablets and desktops
+            render_nav_bar(
+                nav_items,
+                key="main_nav",
+                active_label=active_label,
+                trailing=trailing,
+            )
+
     if current:
         attendance_flash = st.session_state.pop("login_attendance_flash", None)
         if attendance_flash:
             getattr(st, attendance_flash[0])(attendance_flash[1])
+        if active_title != "Messages":
+            _message_popups(current)
         render_global_reminder_status(current)
         st.divider()
 
@@ -257,6 +420,12 @@ try:
 except storage.StorageError as e:
     st.error(str(e))
     st.stop()
+
+# Apply automatic sign-outs (closing time and overtime end) whenever anyone uses the app.
+try:
+    attendance.close_expired_sessions()
+except storage.StorageError:
+    pass
 
 current = auth.current_user()
 pages = build_pages(current)
@@ -279,6 +448,5 @@ if requested_page_path:
         st.switch_page(target["page"])
 if st.session_state.get("open_login_dialog", False):
     _show_login_dialog()
-#hbfkfirjkjnfjkfdjkf
-render_header(current, pages)
+render_header(current, pages, getattr(navigation, "title", None))
 navigation.run()

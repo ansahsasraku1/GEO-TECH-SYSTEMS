@@ -1,12 +1,12 @@
-# Placeholder: Reception page
 import re
 
 import pandas as pd
 import streamlit as st
 
 import config
-from reminders import render_due_overview, render_due_reminders_page, render_send_sms_page
-from mailer import render_compose_email_page
+from reminders import (log_send, normalize_gh_phone, render_due_overview,
+                       render_due_reminders_page, render_send_sms_page, send_sms)
+from mailer import render_compose_email_page, send_company_email
 from utils import auth, storage
 from ui_components import render_tile_grid
 
@@ -128,6 +128,27 @@ cust_ids = list(cust_labels.keys())
 st.title("Reception")
 show_flash()
 
+# Contacting customers in the company's name is Reception's job (config.CUSTOMER_MESSAGE_ROLES).
+may_message = config.can_message_customers(user["role"])
+ready_jobs = jobs[(jobs["status"] == config.STATUS_FINISHED) & (jobs["email_sent_at"] == "")]
+messaging_tiles = [
+    {
+        "key": "ready",
+        "label": f"Ready for collection ({len(ready_jobs)})" if len(ready_jobs) else "Ready for collection",
+        "description": "Tell customers their instrument is ready.",
+    },
+    {
+        "key": "reminders",
+        "label": "Service Reminders",
+        "description": "Remind customers when an instrument is due for service.",
+    },
+    {
+        "key": "sms",
+        "label": "Send SMS",
+        "description": "Write your own text message to one or more customers.",
+    },
+] if may_message else []
+
 active_section = render_tile_grid(
     [
         {
@@ -145,14 +166,10 @@ active_section = render_tile_grid(
             "label": "Log a Visit",
             "description": "Record an instrument service or repair visit.",
         },
-        {
-            "key": "reminders",
-            "label": "Service Reminders",
-            "description": "Send service reminders and SMS messages.",
-        },
+        *messaging_tiles,
     ],
     state_key="reception_section",
-    columns=4,
+    columns=3,
 )
 
 # ======================= CUSTOMERS =======================
@@ -438,14 +455,82 @@ if active_section == "visit":
             hide_index=True,
         )
 
+# ======================= READY FOR COLLECTION =======================
+def _ready_message(cust: dict, inst: dict, job: dict) -> str:
+    return (f"Dear {cust.get('name') or 'Customer'}, your {inst.get('instrument_type') or 'instrument'} "
+            f"(S/N {job['serial_number']}) is ready for collection from {config.COMPANY_NAME.rstrip('.')}.")
+
+
+def _mark_notified(job_id: str) -> None:
+    storage.update_row("jobs", job_id, {"email_sent_at": storage.now_str()})
+
+
+if active_section == "ready" and may_message:
+    st.subheader("Ready for collection")
+    st.caption("Finished jobs whose customer has not been told yet. Send a text or an email, "
+               "or mark the job as notified if you called the customer.")
+    cust_map = customers.set_index("customer_id").to_dict("index")
+    inst_map = instruments.set_index("instrument_id").to_dict("index")
+    if ready_jobs.empty:
+        st.success("Every finished job has been notified.", icon=":material/task_alt:")
+    for job in ready_jobs.sort_values("finished_at").to_dict("records"):
+        cust = cust_map.get(job["customer_id"], {})
+        inst = inst_map.get(job["instrument_id"], {})
+        message = _ready_message(cust, inst, job)
+        phone = normalize_gh_phone(cust.get("phone", ""))
+        email = (cust.get("email") or "").strip()
+        log_row = {"serial_number": job["serial_number"], "_customer": cust.get("name", ""),
+                   "_company": cust.get("company", ""), "_instrument": inst.get("instrument_type", "")}
+        with st.container(border=True, key=f"ready_{job['job_id']}"):
+            left, right = st.columns([3, 2], vertical_alignment="center")
+            with left:
+                st.markdown(f"**{job['job_id']} · {inst.get('instrument_type', 'Instrument')} "
+                            f"S/N {job['serial_number']}**")
+                st.write(" · ".join(x for x in (cust.get("name", ""), cust.get("phone", ""),
+                                                 email, cust.get("company", "")) if x))
+                st.caption(f"Finished {job['finished_at'] or '—'} by {job['finished_by'] or 'workshop'}")
+                st.caption(f"Message: {message}")
+            with right:
+                b1, b2, b3 = st.columns(3)
+                if b1.button("Send SMS", key=f"ready_sms_{job['job_id']}", type="primary",
+                             icon=":material/sms:", disabled=not phone, width="stretch",
+                             help=None if phone else "No valid mobile number on file."):
+                    ok, result = send_sms(phone, message)
+                    log_send("sms", log_row, phone, message, user["full_name"], "sent" if ok else "failed")
+                    if ok:
+                        _mark_notified(job["job_id"])
+                        flash(f"{job['job_id']}: customer notified by text.")
+                        st.rerun()
+                    st.error(result)
+                if b2.button("Send email", key=f"ready_email_{job['job_id']}", icon=":material/mail:",
+                             disabled=not email, width="stretch",
+                             help=None if email else "No email address on file."):
+                    ok, result = send_company_email(
+                        email, f"Your {inst.get('instrument_type') or 'instrument'} is ready for collection",
+                        message, sender_name=user["full_name"], sender_role="Reception",
+                    )
+                    log_send("email", log_row, email, message, user["full_name"], "sent" if ok else "failed")
+                    if ok:
+                        _mark_notified(job["job_id"])
+                        flash(f"{job['job_id']}: customer notified by email.")
+                        st.rerun()
+                    st.error(result)
+                if b3.button("Mark notified", key=f"ready_done_{job['job_id']}", icon=":material/call:",
+                             width="stretch", help="Use this after calling the customer."):
+                    _mark_notified(job["job_id"])
+                    flash(f"{job['job_id']}: marked as notified.")
+                    st.rerun()
+
 # ======================= SERVICE REMINDERS =======================
-if active_section == "reminders":
+if active_section == "reminders" and may_message:
     render_due_reminders_page(
         sent_by=user["full_name"],
         sender_role="Reception",
         allow_sms=True,
     )
     st.divider()
-    render_send_sms_page(sent_by=user["full_name"])
-    st.divider()
     render_compose_email_page(user)
+
+# ======================= CUSTOM SMS =======================
+if active_section == "sms" and may_message:
+    render_send_sms_page(sent_by=user["full_name"])

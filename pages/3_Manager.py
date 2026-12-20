@@ -4,9 +4,10 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
+import admin_panels
 import config
-from reminders import render_due_overview, render_due_reminders_page, render_send_sms_page
-from utils import auth, storage
+from reminders import render_due_overview
+from utils import attendance, auth, storage, ui, work_settings
 
 user = auth.require_role(
     config.ROLE_MANAGER,
@@ -25,32 +26,45 @@ def days_since(ts) -> object:
 
 
 def attendance_today(users: pd.DataFrame, att: pd.DataFrame, include_admin: bool) -> pd.DataFrame:
-    """One row per active staff member: In, Left, Absent or Day off."""
-    work_days = getattr(config, "WORK_DAYS", [0, 1, 2, 3, 4])
-    is_workday = storage.now().weekday() in work_days
+    """One row per active staff member: In, Left, Absent or Day off (regular workday)."""
+    is_workday = work_settings.is_work_day(storage.now().date())
+    closing = work_settings.end_time().strftime("%H:%M:%S")
     people = users[users["active"].str.lower() == "yes"]
     if not include_admin:
         people = people[people["role"] != config.ROLE_ADMIN]
-    today_rows = att[att["date"] == storage.today_str()].set_index("user_id").to_dict("index")
+    today = att[att["date"] == storage.today_str()]
+    today = today[today.apply(attendance.is_regular, axis=1)] if not today.empty else today
+    today_rows = today.set_index("user_id").to_dict("index")
 
     rows = []
     for _, u in people.iterrows():
         rec = today_rows.get(u["user_id"])
+        late = ""
         if rec is None:
             status = "Absent (not signed in)" if is_workday else "Day off"
             order, t_in, t_out, device = 2, "", "", ""
         elif rec["sign_out_time"]:
-            status, order = "Left", 1
+            method = rec.get("sign_out_method", "")
+            if method == attendance.METHOD_AUTO:
+                status = "Left (auto sign-out)"
+            elif method == attendance.METHOD_MANUAL and rec["sign_out_time"] < closing:
+                status = "Left early"
+            else:
+                status = "Left"
+            order = 1
             t_in, t_out, device = rec["sign_in_time"], rec["sign_out_time"], rec["device"]
         else:
             status, order = "In", 0
             t_in, t_out, device = rec["sign_in_time"], "", rec["device"]
+        if rec is not None:
+            minutes = attendance.late_minutes(rec["sign_in_time"])
+            late = f"{minutes} min" if minutes else ""
         rows.append({
             "_order": order, "Name": u["full_name"], "Role": u["role"],
             "Department": u["department"] or config.DEPARTMENT_UNASSIGNED, "Status": status,
-            "Signed in": t_in, "Signed out": t_out, "Device": device,
+            "Signed in": t_in, "Late": late, "Signed out": t_out, "Device": device,
         })
-    cols = ["Name", "Role", "Department", "Status", "Signed in", "Signed out", "Device"]
+    cols = ["Name", "Role", "Department", "Status", "Signed in", "Late", "Signed out", "Device"]
     if not rows:
         return pd.DataFrame(columns=cols)
     df = pd.DataFrame(rows).sort_values(["_order", "Name"])
@@ -60,6 +74,7 @@ def attendance_today(users: pd.DataFrame, att: pd.DataFrame, include_admin: bool
 @st.fragment(run_every=REFRESH_SECONDS)
 def dashboard():
     try:
+        attendance.close_expired_sessions()
         users = storage.read_table("users")
         att = storage.read_table("attendance")
         jobs = storage.read_table("jobs")
@@ -85,8 +100,11 @@ def dashboard():
     )
     att_df = attendance_today(users, att, include_admin)
     n_in = int((att_df["Status"] == "In").sum())
-    n_left = int((att_df["Status"] == "Left").sum())
+    n_left = int(att_df["Status"].str.startswith("Left").sum())
     n_absent = int(att_df["Status"].str.startswith("Absent").sum())
+    n_late = int((att_df["Late"] != "").sum())
+    ot_today = admin_panels.overtime_today_rows()
+    n_ot_now = int((ot_today["Status"] == "Working now").sum())
 
     counts = jobs["status"].value_counts().reindex(config.JOB_STATUSES, fill_value=0)
     finished = jobs[jobs["status"] == config.STATUS_FINISHED].sort_values("finished_at", ascending=False)
@@ -98,10 +116,13 @@ def dashboard():
     )
 
     st.subheader("Today's attendance")
-    a1, a2, a3 = st.columns(3)
+    st.caption(f"Working hours: {work_settings.describe_hours()}")
+    a1, a2, a3, a4, a5 = st.columns(5)
     a1.metric("In", n_in)
-    a2.metric("Left", n_left)
-    a3.metric("Absent", n_absent)
+    a2.metric("Late today", n_late)
+    a3.metric("Left", n_left)
+    a4.metric("Absent", n_absent)
+    a5.metric("On overtime now", n_ot_now)
 
     st.subheader("Jobs")
     j1, j2, j3, j4, j5 = st.columns(5)
@@ -109,11 +130,19 @@ def dashboard():
     j2.metric("In queue", int(counts[config.STATUS_QUEUE]))
     j3.metric("Work started", int(counts[config.STATUS_STARTED]))
     j4.metric("Finished today", finished_today)
-    j5.metric("Finished, email not sent", not_emailed)
+    j5.metric("Finished, customer not told", not_emailed)
 
-    tab_att, tab_shop, tab_fin, tab_svc = st.tabs(
-        ["Attendance", "Workshop", "Finished jobs", "Upcoming services"]
-    )
+    tab_att, tab_ot, tab_shop, tab_fin, tab_svc = st.tabs([
+        ":material/how_to_reg: Attendance", ":material/more_time: Overtime today",
+        ":material/build: Workshop", ":material/task_alt: Finished jobs",
+        ":material/event_upcoming: Upcoming services",
+    ])
+
+    with tab_ot:
+        if ot_today.empty:
+            st.info("No overtime scheduled for today.")
+        else:
+            st.dataframe(ot_today, hide_index=True, width="stretch")
 
     # ---------- attendance ----------
     with tab_att:
@@ -175,7 +204,7 @@ def dashboard():
                 "Reason": top["reason_type"],
                 "Finished at": top["finished_at"],
                 "Finished by": top["finished_by"],
-                "Email to customer": top["email_sent_at"].map(lambda v: v if v else "Not sent"),
+                "Customer notified": top["email_sent_at"].map(lambda v: v if v else "Not yet"),
             })
             st.dataframe(
                 view,
@@ -186,15 +215,8 @@ def dashboard():
     # ---------- upcoming services ----------
     with tab_svc:
         render_due_overview()
-        if not is_national_service:
-            st.divider()
-            render_due_reminders_page(
-                sent_by=user["full_name"],
-                sender_role="Manager",
-                allow_sms=True,
-            )
-            st.divider()
-            render_send_sms_page(sent_by=f"Manager - {user['full_name']}")
+        st.caption("Reception sends service reminders and texts to customers. "
+                   "To write your own email, use Send Email in the menu.")
 
 
 st.title(
@@ -202,4 +224,12 @@ st.title(
     if user["role"] == config.ROLE_NATIONAL_SERVICE
     else "Manager Dashboard"
 )
+ui.show_flash()
+if user["role"] != config.ROLE_NATIONAL_SERVICE:
+    admin_panels.render_pending_approvals(user)
 dashboard()
+
+if user["role"] != config.ROLE_NATIONAL_SERVICE:
+    st.divider()
+    with st.expander(":material/fact_check: Attendance report & printing", expanded=False):
+        admin_panels.render_attendance_report(user, key="mgr_attrep")

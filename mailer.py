@@ -262,6 +262,11 @@ def _draft_fingerprint(draft: dict) -> str:
 
 
 def render_compose_email_page(user: dict):
+    import config as _config
+
+    if not _config.can_send_custom_email(user.get("role", "")):
+        st.info("Custom emails are sent by Reception, the Manager and the Workshop.")
+        return
     st.subheader("Compose custom email")
     st.caption(
         "Sent through the company Gmail account. Your account name and role "

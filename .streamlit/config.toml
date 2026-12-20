@@ -1,31 +1,54 @@
 [theme]
 base = "light"
+# Brand: white dominant, blue identity, red accent.
 primaryColor = "#0b3d91"
-backgroundColor = "#f4f6fa"
+backgroundColor = "#f5f7fb"
 secondaryBackgroundColor = "#ffffff"
-textColor = "#1f2937"
-font = "sans-serif"
-baseFontSize = 16
+textColor = "#16213a"
+# Inter for text and Archivo for headings, served from static/fonts (no Google Fonts needed).
+font = "Inter, sans-serif"
+headingFont = "Archivo, Inter, sans-serif"
+baseFontSize = 15
 baseFontWeight = 400
-headingFontSizes = ["32px", "26px", "22px", "19px", "17px", "16px"]
+headingFontSizes = ["28px", "22px", "18px", "16px", "15px", "14px"]
 headingFontWeights = [700, 700, 600, 600, 600, 600]
 linkColor = "#0b3d91"
-borderColor = "#d9dfec"
+borderColor = "#e2e7f0"
 redColor = "#d62828"
-greenColor = "#216e39"
-orangeColor = "#8a5b00"
-yellowColor = "#8a6500"
+greenColor = "#15803d"
+orangeColor = "#b45309"
+yellowColor = "#a16207"
 blueColor = "#0b3d91"
-dataframeHeaderBackgroundColor = "#e9eef6"
-dataframeHeaderTextColor = "#1f2937"
-baseRadius = "small"
-buttonRadius = "small"
+dataframeHeaderBackgroundColor = "#f1f4fa"
+dataframeHeaderTextColor = "#3b4660"
+baseRadius = "medium"
+buttonRadius = "medium"
 showWidgetBorder = true
 showSidebarBorder = true
 
 [theme.sidebar]
-backgroundColor = "#0b3d91"
-secondaryBackgroundColor = "#123577"
-textColor = "#ffffff"
-primaryColor = "#ffffff"
-borderColor = "#174b92"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f5f7fb"
+textColor = "#16213a"
+primaryColor = "#0b3d91"
+borderColor = "#e2e7f0"
+
+[server]
+# Serves files in ./static (the brand photos), so browsers download them once and cache them.
+enableStaticServing = true
+
+[[theme.fontFaces]]
+family = "Inter"
+url = "app/static/fonts/inter-latin-opsz-normal.woff2"
+weight = "100 900"
+
+[[theme.fontFaces]]
+family = "Inter"
+url = "app/static/fonts/inter-latin-opsz-italic.woff2"
+weight = "100 900"
+style = "italic"
+
+[[theme.fontFaces]]
+family = "Archivo"
+url = "app/static/fonts/archivo-latin-standard-normal.woff2"
+weight = "100 900"

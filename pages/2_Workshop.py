@@ -1,14 +1,7 @@
 import streamlit as st
 
 import config
-from reminders import (
-    log_send,
-    normalize_gh_phone,
-    render_due_overview,
-    render_due_reminders_page,
-    render_set_next_due,
-    send_sms,
-)
+from reminders import render_due_overview, render_set_next_due
 from utils import auth, storage, ui
 from estimate import render_estimate_history, render_estimate_page
 
@@ -70,63 +63,16 @@ def change_status(job_id: str, expected_old: str, new_status: str):
 
 
 def apply_change(job_id: str, expected_old: str, new_status: str) -> None:
-    pending = st.session_state.get(PENDING_UPDATE_KEY)
+    """Move a job on. Customers are contacted by Reception, never from the workshop."""
     try:
         ok, msg = change_status(job_id, expected_old, new_status)
     except storage.StorageError as e:
         ok, msg = False, str(e)
-    kind = "success" if ok else "warning"
-    if ok and pending and pending.get("job_id") == job_id and pending.get("notify_event"):
-        sent, sms_message = notify_customer(
-            pending["job"],
-            pending["customer"],
-            pending["instrument"],
-            pending["notify_event"],
-        )
-        if sent:
-            msg = f"{msg} Customer notified by text."
-        else:
-            msg = f"{msg} Customer text was not sent: {sms_message}"
-            kind = "warning"
-    ui.flash(msg, kind)
+    if ok and new_status == config.STATUS_FINISHED:
+        msg = f"{msg} Reception will let the customer know it is ready."
+    ui.flash(msg, "success" if ok else "warning")
     st.session_state.pop(PENDING_UPDATE_KEY, None)
     st.rerun(scope="fragment")
-
-
-def notify_customer(job: dict, customer: dict, instrument: dict, event: str) -> tuple[bool, str]:
-    customer_name = customer.get("name") or "Customer"
-    instrument_type = instrument.get("instrument_type") or "instrument"
-    serial = job.get("serial_number", "")
-    if event == "collected":
-        update = "has been received by our workshop and is now in the service queue. We will update you when work is complete."
-    else:
-        update = f"is ready for collection from {config.COMPANY_NAME}."
-
-    message = (
-        f"Dear {customer_name}, your {instrument_type} (S/N {serial}) {update}"
-    )
-    phone = normalize_gh_phone(customer.get("phone", ""))
-    log_row = {
-        "serial_number": serial,
-        "_customer": customer_name,
-        "_company": customer.get("company", ""),
-        "_instrument": instrument_type,
-    }
-
-    if not phone:
-        log_send("sms", log_row, "", message, f"Workshop - {user['full_name']}", "failed")
-        return False, "No valid customer mobile number is on file."
-
-    ok, result = send_sms(phone, message)
-    log_send(
-        "sms",
-        log_row,
-        phone,
-        message,
-        f"Workshop - {user['full_name']}",
-        "sent" if ok else "failed",
-    )
-    return ok, result
 
 
 def job_card(job: dict, cust_map: dict, inst_map: dict) -> None:
@@ -146,61 +92,15 @@ def job_card(job: dict, cust_map: dict, inst_map: dict) -> None:
             st.caption(f"Logged {job['logged_at']} by {job['logged_by']}")
         with right:
             st.markdown(f"Status: **{status}**")
-            pending = st.session_state.get(PENDING_UPDATE_KEY)
-            if pending and pending.get("job_id") == jid:
-                if pending["expected_old"] != status:
-                    st.warning("This job changed in another session. Cancel this prompt and try again.")
-                    if st.button("Dismiss", key=f"dismiss_update_{jid}"):
-                        st.session_state.pop(PENDING_UPDATE_KEY, None)
-                        st.rerun(scope="fragment")
-                    return
-
-                prompt = (
-                    "Notify the customer that the instrument has been received by the workshop?"
-                    if pending["notify_event"] == "collected"
-                    else "Notify the customer that the job is complete and ready for collection?"
-                )
-                st.info(prompt)
-                st.caption("The job status can be updated without sending a text.")
-                yes, no, cancel = st.columns(3)
-                if yes.button("Yes, send text", key=f"yes_notify_{jid}", type="primary"):
-                    apply_change(jid, status, pending["new_status"])
-                if no.button("Continue without text", key=f"no_notify_{jid}"):
-                    pending.pop("notify_event", None)
-                    apply_change(jid, status, pending["new_status"])
-                if cancel.button("Cancel", key=f"cancel_update_{jid}"):
-                    st.session_state.pop(PENDING_UPDATE_KEY, None)
-                    st.rerun(scope="fragment")
-                return
-
             if status in NEXT_STEP:
                 new_status, label = NEXT_STEP[status]
                 if st.button(label, key=f"next_{jid}", type="primary"):
-                    if status == config.STATUS_AWAITING:
-                        st.session_state[PENDING_UPDATE_KEY] = {
-                            "job_id": jid,
-                            "expected_old": status,
-                            "new_status": new_status,
-                            "notify_event": "collected",
-                            "job": job,
-                            "customer": cust,
-                            "instrument": inst,
-                        }
-                        st.rerun(scope="fragment")
-                    else:
-                        apply_change(jid, status, new_status)
+                    apply_change(jid, status, new_status)
             elif status == config.STATUS_STARTED:
-                if st.button("Work Done", key=f"done_{jid}", type="primary"):
-                    st.session_state[PENDING_UPDATE_KEY] = {
-                        "job_id": jid,
-                        "expected_old": status,
-                        "new_status": config.STATUS_FINISHED,
-                        "notify_event": "ready",
-                        "job": job,
-                        "customer": cust,
-                        "instrument": inst,
-                    }
-                    st.rerun(scope="fragment")
+                if st.button("Work Done", key=f"done_{jid}", type="primary",
+                             help="Marks the job finished and returns it to Reception, "
+                                  "who will tell the customer."):
+                    apply_change(jid, status, config.STATUS_FINISHED)
 
 
 @st.fragment(run_every=REFRESH_SECONDS)
@@ -324,11 +224,6 @@ else:
 
     with services_tab:
         render_due_overview()
-        st.divider()
-        render_due_reminders_page(
-            sent_by=user["full_name"],
-            sender_role="Workshop",
-            allow_sms=False,
-        )
+        st.caption("Service reminders are sent to customers by Reception.")
         st.divider()
         render_set_next_due()

@@ -148,11 +148,12 @@ def migrate(dry_run: bool = False) -> None:
                         query,
                         [tuple(record[column] for column in columns) for record in records],
                     )
+            prefix_len = len(storage.TABLES[table]["prefix"])
             max_id = max(
                 (
-                    int(record[storage.TABLES[table]["id_col"]][1:])
+                    int(record[storage.TABLES[table]["id_col"]][prefix_len:])
                     for record in records
-                    if record[storage.TABLES[table]["id_col"]][1:].isdigit()
+                    if record[storage.TABLES[table]["id_col"]][prefix_len:].isdigit()
                 ),
                 default=0,
             )

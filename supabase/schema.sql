@@ -5,6 +5,12 @@ CREATE SEQUENCE IF NOT EXISTS public.jobs_id_seq;
 CREATE SEQUENCE IF NOT EXISTS public.status_log_id_seq;
 CREATE SEQUENCE IF NOT EXISTS public.expected_visits_id_seq;
 CREATE SEQUENCE IF NOT EXISTS public.attendance_id_seq;
+CREATE SEQUENCE IF NOT EXISTS public.overtime_id_seq;
+CREATE SEQUENCE IF NOT EXISTS public.overtime_staff_id_seq;
+CREATE SEQUENCE IF NOT EXISTS public.attendance_corrections_id_seq;
+CREATE SEQUENCE IF NOT EXISTS public.activity_log_id_seq;
+CREATE SEQUENCE IF NOT EXISTS public.messages_id_seq;
+CREATE SEQUENCE IF NOT EXISTS public.message_reads_id_seq;
 
 CREATE TABLE IF NOT EXISTS public.users (
     user_id TEXT PRIMARY KEY,
@@ -117,9 +123,108 @@ CREATE TABLE IF NOT EXISTS public.attendance (
     sign_in_accuracy_m DOUBLE PRECISION,
     sign_out_distance_m DOUBLE PRECISION,
     sign_out_accuracy_m DOUBLE PRECISION,
+    session_type TEXT NOT NULL DEFAULT 'Regular',
+    overtime_id TEXT NOT NULL DEFAULT '',
+    effective_start TIME WITHOUT TIME ZONE,
+    sign_out_method TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
     CONSTRAINT attendance_user_fk
         FOREIGN KEY (user_id) REFERENCES public.users(user_id)
         ON UPDATE CASCADE ON DELETE RESTRICT
+);
+
+-- Upgrades for databases created before overtime and auto sign-out existed.
+ALTER TABLE public.attendance
+    ADD COLUMN IF NOT EXISTS session_type TEXT NOT NULL DEFAULT 'Regular';
+ALTER TABLE public.attendance
+    ADD COLUMN IF NOT EXISTS overtime_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.attendance
+    ADD COLUMN IF NOT EXISTS effective_start TIME WITHOUT TIME ZONE;
+ALTER TABLE public.attendance
+    ADD COLUMN IF NOT EXISTS sign_out_method TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.attendance
+    ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS public.overtime (
+    ot_id TEXT PRIMARY KEY,
+    date DATE NOT NULL,
+    start_time TIME WITHOUT TIME ZONE NOT NULL,
+    end_time TIME WITHOUT TIME ZONE NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Scheduled'
+        CHECK (status IN ('Scheduled', 'Cancelled')),
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITHOUT TIME ZONE,
+    cancelled_by TEXT NOT NULL DEFAULT '',
+    cancelled_at TIMESTAMP WITHOUT TIME ZONE,
+    CONSTRAINT overtime_window_check CHECK (end_time > start_time)
+);
+
+CREATE TABLE IF NOT EXISTS public.overtime_staff (
+    assign_id TEXT PRIMARY KEY,
+    ot_id TEXT NOT NULL REFERENCES public.overtime(ot_id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES public.users(user_id)
+        ON UPDATE CASCADE ON DELETE RESTRICT,
+    active TEXT NOT NULL DEFAULT 'Yes' CHECK (active IN ('Yes', 'No')),
+    added_by TEXT NOT NULL DEFAULT '',
+    added_at TIMESTAMP WITHOUT TIME ZONE,
+    removed_by TEXT NOT NULL DEFAULT '',
+    removed_at TIMESTAMP WITHOUT TIME ZONE
+);
+
+CREATE TABLE IF NOT EXISTS public.attendance_corrections (
+    corr_id TEXT PRIMARY KEY,
+    att_id TEXT NOT NULL DEFAULT '',
+    user_id TEXT NOT NULL REFERENCES public.users(user_id)
+        ON UPDATE CASCADE ON DELETE RESTRICT,
+    date DATE NOT NULL,
+    original_sign_in TIME WITHOUT TIME ZONE,
+    original_sign_out TIME WITHOUT TIME ZONE,
+    new_sign_in TIME WITHOUT TIME ZONE,
+    new_sign_out TIME WITHOUT TIME ZONE,
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Pending'
+        CHECK (status IN ('Pending', 'Approved', 'Rejected', 'Cancelled')),
+    requested_by TEXT NOT NULL DEFAULT '',
+    requested_by_id TEXT NOT NULL DEFAULT '',
+    requested_at TIMESTAMP WITHOUT TIME ZONE,
+    reviewed_by TEXT NOT NULL DEFAULT '',
+    reviewed_by_id TEXT NOT NULL DEFAULT '',
+    reviewed_at TIMESTAMP WITHOUT TIME ZONE,
+    review_note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS public.activity_log (
+    log_id TEXT PRIMARY KEY,
+    timestamp TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    full_name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT '',
+    details TEXT NOT NULL DEFAULT '',
+    record_table TEXT NOT NULL DEFAULT '',
+    record_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS public.messages (
+    msg_id TEXT PRIMARY KEY,
+    sent_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+    sender_id TEXT NOT NULL DEFAULT '',
+    sender_name TEXT NOT NULL DEFAULT '',
+    recipient_id TEXT NOT NULL,          -- a user_id, or 'ALL' for everyone
+    recipient_name TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.message_reads (
+    read_id TEXT PRIMARY KEY,
+    msg_id TEXT NOT NULL REFERENCES public.messages(msg_id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    read_at TIMESTAMP WITHOUT TIME ZONE
 );
 
 CREATE TABLE IF NOT EXISTS public.app_settings (
@@ -313,8 +418,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS instruments_serial_normalized_uidx
 CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_open_per_instrument_uidx
     ON public.jobs (instrument_id)
     WHERE instrument_id <> '' AND status <> 'Finished';
-CREATE UNIQUE INDEX IF NOT EXISTS attendance_user_date_uidx
-    ON public.attendance (user_id, date);
+-- One regular session per person per day; overtime sessions are separate rows.
+DROP INDEX IF EXISTS public.attendance_user_date_uidx;
+CREATE UNIQUE INDEX IF NOT EXISTS attendance_regular_user_date_uidx
+    ON public.attendance (user_id, date)
+    WHERE session_type IN ('', 'Regular');
+CREATE UNIQUE INDEX IF NOT EXISTS attendance_overtime_user_uidx
+    ON public.attendance (overtime_id, user_id)
+    WHERE overtime_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS overtime_staff_ot_user_uidx
+    ON public.overtime_staff (ot_id, user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS estimates_number_uidx
     ON public.estimates ((data->>'number'))
     WHERE COALESCE(data->>'number', '') <> '';
@@ -329,6 +442,14 @@ CREATE INDEX IF NOT EXISTS expected_visits_customer_id_idx
     ON public.expected_visits (customer_id);
 CREATE INDEX IF NOT EXISTS attendance_user_date_idx
     ON public.attendance (user_id, date);
+CREATE INDEX IF NOT EXISTS overtime_date_idx ON public.overtime (date);
+CREATE INDEX IF NOT EXISTS corrections_status_idx
+    ON public.attendance_corrections (status);
+CREATE INDEX IF NOT EXISTS activity_log_timestamp_idx
+    ON public.activity_log (timestamp);
+CREATE INDEX IF NOT EXISTS messages_recipient_idx ON public.messages (recipient_id, sent_at);
+CREATE UNIQUE INDEX IF NOT EXISTS message_reads_msg_user_uidx
+    ON public.message_reads (msg_id, user_id);
 
 DO $$
 DECLARE
@@ -337,7 +458,8 @@ BEGIN
     FOREACH table_name IN ARRAY ARRAY[
         'users', 'customers', 'instruments', 'jobs', 'status_log',
         'expected_visits', 'attendance', 'app_settings', 'estimates',
-        'reminder_logs', 'app_assets'
+        'reminder_logs', 'app_assets', 'overtime', 'overtime_staff',
+        'attendance_corrections', 'activity_log', 'messages', 'message_reads'
     ]
     LOOP
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', table_name);

@@ -211,6 +211,11 @@ def _reminder_status_data(log: pd.DataFrame, jobs: pd.DataFrame,
     return rows.sort_values("sent_at", ascending=False, kind="stable")
 
 
+def _may_message_customers() -> bool:
+    user = st.session_state.get("user") or {}
+    return config.can_message_customers(user.get("role", ""))
+
+
 def render_global_reminder_status(user) -> None:
     """Show collapsible reminder history and expected visits on staff pages."""
     is_open_key = "global_reminder_status_open"
@@ -325,12 +330,23 @@ def render_global_reminder_status(user) -> None:
             "Company", "Customer", "Instrument", "Notified / attempted", "Channel",
             "Status", "Recipient", "Sent by", "Expected visit", "Message",
         ])
-        st.download_button(
-            "Download reminder log (CSV)",
-            data=export.to_csv(index=False).encode("utf-8-sig"),
-            file_name="reminder_log.csv",
-            mime="text/csv",
-            key="download_reminder_log",
+        from utils import pdf_reports, report_ui
+
+        def _build_reminder_pdf(opacity, printed_at):
+            rows = export.fillna("").astype(str).values.tolist()
+            sent = int(export["Status"].astype(str).str.lower().str.contains("sent").sum()) if not export.empty else 0
+            return pdf_reports.build_pdf(
+                title="Customer Reminder Log", period=f"As of {storage.now():%d %b %Y}",
+                printed_by=report_ui.printed_by(), printed_at=printed_at, opacity=opacity,
+                kpis=[("Entries", len(export)), ("Sent", sent),
+                      ("Customers", export["Customer"].nunique() if not export.empty else 0)],
+                sections=[{"heading": "", "columns": list(export.columns), "rows": rows,
+                           "widths": [1.3, 1.3, 1.2, 1.2, 0.8, 0.8, 1.3, 1.1, 1.0, 2.6]}],
+            )
+
+        report_ui.render_pdf_panel(
+            "reminder_log", "Customer reminder log", _build_reminder_pdf,
+            file_stem="reminder_log", signature=str(len(export)),
         )
 
 
@@ -360,6 +376,42 @@ def send_email(to_addr: str, subject: str, body: str):
         return True, "Email sent."
     except Exception as e:
         return False, f"Email failed: {e}"
+
+
+def send_sms_many(pairs: list) -> tuple[bool, str]:
+    """Send several SMS in one request: pairs = [(phone_local, message), ...].
+    Returns (ok, message). Works outside a page run (e.g. in a background thread)."""
+    pairs = [(p, m) for p, m in pairs if re.fullmatch(r"0\d{9}", p or "") and m]
+    if not pairs:
+        return False, "No valid phone numbers."
+    try:
+        cfg = st.secrets["sms"]
+    except Exception:
+        return False, "SMS is not configured: add [sms] to .streamlit/secrets.toml"
+    url = cfg.get("base_url", "https://frogapi.wigal.com.gh").rstrip("/") + FROG_SEND_ENDPOINT
+    headers = {
+        FROG_HEADER_USERNAME: cfg["username"],
+        FROG_HEADER_APIKEY: cfg["api_key"],
+        "Content-Type": "application/json",
+    }
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+    results = []
+    for start in range(0, len(pairs), 100):          # keep each request a sensible size
+        chunk = pairs[start:start + 100]
+        payload = {
+            "senderid": cfg["sender_id"],
+            "destinations": [{"destination": p, "message": m, "msgid": f"{stamp}{start + i:03d}",
+                              "smstype": "text"} for i, (p, m) in enumerate(chunk)],
+        }
+        try:
+            r = requests.post(url, headers=headers, data=json.dumps(payload), timeout=30)
+            results.append((200 <= r.status_code < 300, r.status_code, r.text[:200]))
+        except Exception as e:
+            results.append((False, 0, str(e)[:200]))
+    if all(ok for ok, _, _ in results):
+        return True, f"SMS accepted for {len(pairs)} number(s)."
+    bad = next(r for r in results if not r[0])
+    return False, f"SMS failed [{bad[1]}]: {bad[2]}"
 
 
 def send_sms(phone_local: str, message: str):
@@ -477,6 +529,9 @@ def render_due_reminders_page(
 ):
     """Let staff send due-service reminders with their name and dashboard in the signature."""
     c = COLS
+    if not _may_message_customers():
+        st.info("Service reminders are sent by Reception.")
+        return
     st.subheader("Service reminders")
     st.caption(f"Email signature: {sent_by} · {sender_role}")
     days = st.slider("Look ahead (days)", 7, 90, DUE_SOON_DAYS, key="due_rem_days")
@@ -587,35 +642,110 @@ def render_set_next_due():
             st.error(str(e))
 
 
+GSM_7 = set(
+    "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?"
+    "¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà"
+)
+GSM_7_EXT = set("^{}\\[~]|€")
+MAX_SMS_RECIPIENTS = 50
+
+
+def sms_parts(text: str) -> tuple[int, int, bool]:
+    """(characters, SMS parts, uses_unicode). Characters outside the GSM alphabet
+    (₵, curly quotes, emoji...) switch the whole message to Unicode: 70/67 per part."""
+    if not text:
+        return 0, 0, False
+    if all(ch in GSM_7 or ch in GSM_7_EXT for ch in text):
+        units = sum(2 if ch in GSM_7_EXT else 1 for ch in text)
+        return len(text), (1 if units <= 160 else -(-units // 153)), False
+    n = len(text)
+    return n, (1 if n <= 70 else -(-n // 67)), True
+
+
+def _sms_customers() -> dict:
+    """{phone: label} for every customer with a valid Ghana mobile number."""
+    customers = storage.read_table("customers")
+    out = {}
+    for r in customers.sort_values("name").to_dict("records"):
+        phone = normalize_gh_phone(r.get("phone", ""))
+        if phone and phone not in out:
+            label = " · ".join(x for x in (_clean_text(r.get("name", "")),
+                                            _clean_text(r.get("company", "")), phone) if x)
+            out[phone] = {"label": label, "name": _clean_text(r.get("name", ""))}
+    return out
+
+
 def render_send_sms_page(sent_by: str = "Reception"):
-    """Free-text SMS to any customer, sent under the company Sender ID."""
-    c = COLS
+    """Custom SMS to one or more customers, sent under the company Sender ID (Reception only)."""
+    if not _may_message_customers():
+        st.info("Customer text messages are sent by Reception.")
+        return
     st.subheader("Send SMS")
+    st.caption("Write your own text message to one or more customers. "
+               "It is sent under the company Sender ID and saved in the reminder history.")
     try:
-        df = load_jobs()
+        people = _sms_customers()
     except storage.StorageError as e:
         st.error(str(e))
         return
-    options = {}
-    if not df.empty and c["customer"] in df.columns:
-        for _, r in df.iterrows():
-            ph = normalize_gh_phone(r.get(c["contact"], ""))
-            name = _clean_text(r.get(c["customer"], ""))
-            if ph and name:
-                options[f"{name} - {ph}"] = ph
-    choice = st.selectbox("Customer", ["(type a number)"] + sorted(options.keys()), key="sms_pick")
-    default = options.get(choice, "")
-    phone_in = st.text_input("Phone number", value=default, key=f"sms_phone_{choice}")
-    text = st.text_area("Message", height=140, key="sms_text")
-    st.caption(f"{len(text)} characters (160 = 1 SMS part)")
-    if st.button("Send SMS", type="primary", disabled=not text.strip()):
-        phone = normalize_gh_phone(phone_in)
-        if not phone:
-            st.error("Enter a valid Ghana phone number.")
+
+    def _send():
+        chosen = list(st.session_state.get("sms_to", []))
+        extra = re.split(r"[,;\n]+", st.session_state.get("sms_extra", "") or "")
+        bad = [x.strip() for x in extra if x.strip() and not normalize_gh_phone(x)]
+        numbers = list(dict.fromkeys(chosen + [normalize_gh_phone(x) for x in extra if normalize_gh_phone(x)]))
+        text = (st.session_state.get("sms_text", "") or "").strip()
+        if bad:
+            st.session_state["sms_result"] = ("error", "Not a valid Ghana number: " + ", ".join(bad))
             return
-        ok, msg = send_sms(phone, text.strip())
-        log_send("sms", None, phone, text.strip(), sent_by, "sent" if ok else "failed")
-        (st.success if ok else st.error)(msg)
+        if not numbers:
+            st.session_state["sms_result"] = ("error", "Choose at least one customer or type a number.")
+            return
+        if not text:
+            st.session_state["sms_result"] = ("error", "Type the message first.")
+            return
+        if len(numbers) > MAX_SMS_RECIPIENTS:
+            st.session_state["sms_result"] = (
+                "error", f"Send to at most {MAX_SMS_RECIPIENTS} numbers at a time.")
+            return
+        sent, failed = 0, []
+        for phone in numbers:
+            name = people.get(phone, {}).get("name", "")
+            message = text.replace("{name}", name or "Customer")
+            ok, info = send_sms(phone, message)
+            row = {"serial_number": "", "_customer": name, "_company": "", "_instrument": ""}
+            log_send("sms", row, phone, message, sent_by, "sent" if ok else "failed")
+            if ok:
+                sent += 1
+            else:
+                failed.append(f"{phone}: {info}")
+        if failed:
+            st.session_state["sms_result"] = (
+                "warning", f"Sent {sent} of {len(numbers)}. Not sent: " + "; ".join(failed[:5]))
+        else:
+            st.session_state["sms_result"] = (
+                "success", f"SMS sent to {sent} number{'s' if sent != 1 else ''}.")
+            st.session_state["sms_text"] = ""        # sent: empty the boxes
+            st.session_state["sms_to"] = []
+            st.session_state["sms_extra"] = ""
+
+    st.multiselect("Customers", list(people), key="sms_to",
+                   format_func=lambda ph: people[ph]["label"],
+                   placeholder="Search by name, company or number")
+    st.text_input("Other numbers (optional)", key="sms_extra",
+                  placeholder="e.g. 0241234567, 0551234567")
+    st.text_area("Message", height=140, key="sms_text", max_chars=900,
+                 placeholder="Type your message. Write {name} to insert each customer's name.")
+    chars, parts, unicode = sms_parts(st.session_state.get("sms_text", ""))
+    n_to = len(st.session_state.get("sms_to", [])) + len(
+        [x for x in re.split(r"[,;\n]+", st.session_state.get("sms_extra", "") or "") if normalize_gh_phone(x)])
+    note = " Special characters such as ₵ or emoji make each part shorter." if unicode else ""
+    st.caption(f"{chars} characters · {parts} SMS part{'s' if parts != 1 else ''} per person"
+               f"{f' · {n_to} recipient' + ('s' if n_to != 1 else '') if n_to else ''}.{note}")
+    st.button("Send SMS", type="primary", icon=":material/sms:", key="sms_send", on_click=_send)
+    result = st.session_state.pop("sms_result", None)
+    if result:
+        getattr(st, result[0])(result[1])
 
 
 # --------------------------------------------------------------------------
