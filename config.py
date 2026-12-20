@@ -87,6 +87,7 @@ JOB_STATUSES = [STATUS_AWAITING, STATUS_QUEUE, STATUS_STARTED, STATUS_FINISHED]
 # ---------- Pages ----------
 # key -> file (relative to app.py), page title, optional icon
 PAGE_REGISTRY = {
+    "home":            {"file": "pages/0_Home.py",             "title": "Home",             "icon": None},
     "reception":       {"file": "pages/1_Reception.py",        "title": "Reception",        "icon": None},
     "workshop":        {"file": "pages/2_Workshop.py",         "title": "Workshop",         "icon": None},
     "manager":         {"file": "pages/3_Manager.py",          "title": "Manager",          "icon": None},
@@ -96,17 +97,40 @@ PAGE_REGISTRY = {
     "sign_attendance": {"file": "pages/6_Sign_Attendance.py",  "title": "Sign Attendance",  "icon": None},
     "my_account":      {"file": "pages/8_My_Account.py",       "title": "My Account",       "icon": None},
     "forgot_pin":      {"file": "pages/9_Forgot_PIN.py",       "title": "Forgot PIN",       "icon": None},
+    "messages":        {"file": "pages/11_Messages.py",        "title": "Messages",         "icon": None},
     # "track":         {"file": "pages/7_Track_Instrument.py", "title": "Track Instrument", "icon": None},
 }
 
 # Which pages each role sees after login (order = sidebar order)
+# Text every in-app staff message to the recipients' registered phones (Messages page).
+STAFF_MESSAGE_SMS_ALERTS = True
+
+# ---------- Who may contact customers in the company's name ----------
+# Service reminders, SMS and "ready for collection" notices: Reception only.
+CUSTOMER_MESSAGE_ROLES = {ROLE_RECEPTIONIST}
+# Custom emails from the company Gmail account (Send Email page).
+CUSTOM_EMAIL_ROLES = {ROLE_RECEPTIONIST, ROLE_MANAGER, ROLE_WORKSHOP}
+
+
+def can_message_customers(role: str) -> bool:
+    return role in CUSTOMER_MESSAGE_ROLES
+
+
+def can_send_custom_email(role: str) -> bool:
+    return role in CUSTOM_EMAIL_ROLES
+
+
 ROLE_PAGES = {
-    ROLE_RECEPTIONIST: ["reception", "send_email", "my_attendance", "sign_attendance", "my_account"],
-    ROLE_WORKSHOP:     ["workshop", "my_attendance", "sign_attendance", "my_account"],
-    ROLE_MANAGER:      ["manager", "send_email", "my_attendance", "sign_attendance", "my_account"],
-    ROLE_ADMIN:        ["admin", "manager", "send_email", "my_attendance", "sign_attendance", "my_account"],
+    ROLE_RECEPTIONIST: ["home", "reception", "messages", "send_email", "my_attendance",
+                        "sign_attendance", "my_account"],
+    ROLE_WORKSHOP:     ["home", "workshop", "messages", "send_email", "my_attendance",
+                        "sign_attendance", "my_account"],
+    ROLE_MANAGER:      ["home", "manager", "messages", "send_email", "my_attendance",
+                        "sign_attendance", "my_account"],
+    ROLE_ADMIN:        ["home", "admin", "manager", "messages", "my_attendance",
+                        "sign_attendance", "my_account"],
     ROLE_NATIONAL_SERVICE: [
-        "reception", "workshop", "manager",
+        "home", "reception", "workshop", "manager", "messages",
         "my_attendance", "sign_attendance", "my_account",
     ],
 }

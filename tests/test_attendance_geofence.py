@@ -57,6 +57,9 @@ class AttendanceGeofenceTests(unittest.TestCase):
 
         with (
             patch("utils.attendance.storage.now", return_value=datetime(2026, 11, 25, 12)),
+            patch("utils.attendance.close_expired_sessions", return_value=0),
+            patch("utils.attendance.work_settings.work_hours",
+                  return_value=dict(attendance.work_settings.DEFAULT_WORK_HOURS)),
             patch("utils.attendance.storage.read_table", side_effect=[users, records]),
         ):
             history = attendance.history(

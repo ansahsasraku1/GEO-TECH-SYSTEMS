@@ -15,16 +15,19 @@ class RolePermissionTests(unittest.TestCase):
         self.assertEqual(
             set(config.ROLE_PAGES[role]),
             {
-                "reception", "workshop", "manager",
+                "home", "reception", "workshop", "manager", "messages",
                 "my_attendance", "sign_attendance", "my_account",
             },
         )
+        for pages in config.ROLE_PAGES.values():          # everyone gets Home and Messages
+            self.assertEqual(pages[0], "home")
+            self.assertIn("messages", pages)
         self.assertNotIn("admin", config.ROLE_PAGES[role])
         self.assertNotIn("send_email", config.ROLE_PAGES[role])
         self.assertIn("send_email", config.ROLE_PAGES[config.ROLE_RECEPTIONIST])
         self.assertIn("send_email", config.ROLE_PAGES[config.ROLE_MANAGER])
-        self.assertIn("send_email", config.ROLE_PAGES[config.ROLE_ADMIN])
-        self.assertNotIn("send_email", config.ROLE_PAGES[config.ROLE_WORKSHOP])
+        self.assertIn("send_email", config.ROLE_PAGES[config.ROLE_WORKSHOP])
+        self.assertNotIn("send_email", config.ROLE_PAGES[config.ROLE_ADMIN])
         self.assertIn("forgot_pin", config.PUBLIC_PAGES)
 
     def test_departments_are_separate_from_roles(self):

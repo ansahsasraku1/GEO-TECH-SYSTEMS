@@ -23,23 +23,27 @@ _LOCATION_COMPONENT = st.components.v2.component(
       align-items: center;
       flex-wrap: wrap;
       gap: 0.75rem;
-      font: 14px Arial, Helvetica, sans-serif;
+      font: 14px "Inter", "Source Sans", "Segoe UI", system-ui, sans-serif;
     }
     #capture-location {
-      border: 1px solid #0b3d91;
-      border-radius: 5px;
-      padding: 0.55rem 0.9rem;
-      color: #ffffff;
-      background: #0b3d91;
-      font-weight: 700;
+      min-height: 2.5rem;
+      border: 1px solid #cdd5e3;
+      border-radius: 8px;
+      padding: 0.5rem 0.95rem;
+      color: #0b3d91;
+      background: #ffffff;
+      font: inherit;
+      font-weight: 600;
       cursor: pointer;
+      box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+      transition: background-color 160ms ease, border-color 160ms ease;
     }
-    #capture-location:hover { background: #082f70; }
+    #capture-location:hover { background: #eef3fb; border-color: #0b3d91; }
     #capture-location:focus-visible {
-      outline: 3px solid #93c5fd;
-      outline-offset: 2px;
+      outline: none;
+      box-shadow: 0 0 0 3px rgba(11, 61, 145, 0.25);
     }
-    #location-status { color: #1f2937; }
+    #location-status { color: #5d6a82; font-size: 13px; line-height: 1.45; }
     """,
     js="""
     export default function (component) {

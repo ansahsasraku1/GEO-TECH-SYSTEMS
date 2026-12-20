@@ -1,3 +1,4 @@
+import base64
 import html
 import io
 import time
@@ -7,20 +8,22 @@ import streamlit as st
 from PIL import Image, ImageOps
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
-HERO_ADVANCE_SECONDS = 5
+HERO_ADVANCE_SECONDS = 6          # time each photo stays on screen
+HERO_FADE_SECONDS = 1.0           # crossfade duration
+HERO_MAX_SIZE = (1000, 750)       # 4:3, enough for the hero column at 2x pixel density
 
 
 @st.cache_data(show_spinner=False)
-def _prepare_hero_image(path: str, modified: float) -> bytes:
+def _prepare_hero_image(path: str, modified: float) -> str:
+    """Crop a carousel picture to 4:3 (never upscaled) and return it as a small JPEG data URI."""
     with Image.open(path) as image:
-        image = ImageOps.fit(
-            image.convert("RGB"),
-            (1440, 810),
-            method=Image.Resampling.LANCZOS,
-        )
+        image = image.convert("RGB")
+        width = min(HERO_MAX_SIZE[0], image.width, int(image.height * 4 / 3))
+        size = (max(width, 1), max(int(width * 3 / 4), 1))
+        image = ImageOps.fit(image, size, method=Image.Resampling.LANCZOS)
         output = io.BytesIO()
-        image.save(output, format="JPEG", quality=82, optimize=True)
-    return output.getvalue()
+        image.save(output, format="JPEG", quality=72, optimize=True, progressive=True)
+    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
 def _load_hero_images(image_dir: Path) -> list:
@@ -44,69 +47,151 @@ def _load_hero_images(image_dir: Path) -> list:
     return images
 
 
-@st.fragment(run_every=HERO_ADVANCE_SECONDS)
+def _carousel_css(count: int, start: int) -> str:
+    """Keyframes that crossfade `count` slides in the browser, plus matching dot highlights.
+
+    The rotation runs entirely in CSS: no timed server reruns. (A timed fragment that
+    outlives the landing page interrupts the first page load after login.) The keyframe
+    names include `start`, so choosing a dot restarts the cycle from that photo.
+    """
+    total = count * HERO_ADVANCE_SECONDS
+    show = 100 / count
+    fade = min(HERO_FADE_SECONDS / total * 100, show / 2)
+    name = f"gtSlide{count}x{start}"
+    dot = f"gtDot{count}x{start}"
+    rules = [
+        f"@keyframes {name} {{ 0% {{opacity:0}} {fade:.3f}% {{opacity:1}} {show:.3f}% {{opacity:1}} "
+        f"{show + fade:.3f}% {{opacity:0}} 100% {{opacity:0}} }}",
+        # Dots animate width + background-image: the button system pins background-color
+        # with !important, which an animation cannot override.
+        f"@keyframes {dot} {{ 0%, {show:.3f}% {{width:1.6rem; background-image:linear-gradient(#0b3d91,#0b3d91)}} "
+        f"{show + 0.001:.3f}%, 100% {{width:0.6rem; background-image:none}} }}",
+        f".gt-hero .gt-slide {{ animation: {name} {total}s linear infinite both; }}",
+    ]
+    for position in range(count):
+        delay = ((position - start) % count) * HERO_ADVANCE_SECONDS
+        rules.append(f".gt-hero .gt-slide-{position} {{ animation-delay: {delay}s; }}")
+        rules.append(
+            f".st-key-hero_dots .st-key-hero_dot_{position} button "
+            f"{{ animation: {dot} {total}s step-end infinite; animation-delay: {delay}s; }}"
+        )
+    rules.append(
+        "@media (prefers-reduced-motion: reduce) { .gt-hero .gt-slide { animation: none; opacity: 0; } "
+        f".gt-hero .gt-slide-{start} {{ opacity: 1; }} .st-key-hero_dots button {{ animation: none !important; }} }}"
+    )
+    return "<style>" + "\n".join(rules) + "</style>"
+
+
 def render_hero_banner(
     image_dir: str | Path,
     title: str = "Surveying equipment service and support",
-    action_items: list | None = None,
+    eyebrow: str = "",
+    text: str = "",
 ) -> None:
-    image_dir = Path(image_dir)
-    images = _load_hero_images(image_dir)
+    """Photo carousel with the title laid over the pictures and small dots below.
+
+    Photos crossfade automatically in the browser; clicking a dot restarts the
+    rotation from that photo.
+    """
+    images = _load_hero_images(Path(image_dir))
     index_key = "hero_banner_index"
-    tick_key = "hero_banner_last_tick"
-    now = time.monotonic()
+    start = st.session_state.get(index_key, 0) % max(len(images), 1)
 
-    if index_key not in st.session_state:
-        st.session_state[index_key] = 0
-        st.session_state[tick_key] = now
-    elif now - st.session_state.get(tick_key, now) >= HERO_ADVANCE_SECONDS:
-        st.session_state[index_key] = (
-            st.session_state[index_key] + 1
-        ) % max(len(images), 1)
-        st.session_state[tick_key] = now
+    overlay = '<div class="gt-hero-overlay">'
+    if eyebrow:
+        overlay += f'<div class="gt-hero-eyebrow">{html.escape(eyebrow)}</div>'
+    overlay += f'<div class="gt-hero-title">{html.escape(title)}</div>'
+    if text:
+        overlay += f'<div class="gt-hero-text">{html.escape(text)}</div>'
+    overlay += "</div>"
 
-    with st.container(key="hero_banner"):
-        if not images:
-            with st.container(key="hero_image_area"):
-                st.markdown(
-                    '<div class="hero-placeholder">'
-                    '<strong>Geo-Tech Systems Ltd.</strong>'
-                    '<span>Surveying equipment service and support</span>'
-                    "</div>",
-                    unsafe_allow_html=True,
-                )
-        else:
-            current = st.session_state[index_key] % len(images)
-            with st.container(key="hero_image_area"):
-                st.image(
-                    images[current],
-                    width="stretch",
-                    alt=f"{title}, image {current + 1} of {len(images)}",
-                )
+    if not images:
         st.markdown(
-            f'<div class="hero-caption">{html.escape(title)}</div>',
+            f'<div class="gt-hero"><div class="hero-placeholder">{overlay}</div></div>',
             unsafe_allow_html=True,
         )
-        if images:
-            with st.container(key="hero_dots"):
-                dot_columns = st.columns(len(images), gap="small")
-                for position, column in enumerate(dot_columns):
-                    with column:
-                        if st.button(
-                            "●" if position == current else "○",
-                            key=f"hero_dot_{position}",
-                            type="primary" if position == current else "secondary",
-                            help=f"Show image {position + 1}",
-                            width="stretch",
-                        ):
-                            st.session_state[index_key] = position
-                            st.session_state[tick_key] = time.monotonic()
-        if action_items:
-            render_tile_grid(
-                action_items,
-                state_key="landing_actions",
-                columns=2,
+        return
+
+    # Animation rules go in their own (hidden) block; the slides follow.
+    st.markdown(_carousel_css(len(images), start), unsafe_allow_html=True)
+    slides = "".join(
+        f'<img class="gt-slide gt-slide-{position}" src="{uri}" '
+        f'alt="{html.escape(f"{title}, image {position + 1} of {len(images)}")}" '
+        f'loading="{"eager" if position == start else "lazy"}">'
+        for position, uri in enumerate(images)
+    )
+    st.markdown(f'<div class="gt-hero">{slides}{overlay}</div>', unsafe_allow_html=True)
+
+    if len(images) > 1:
+        with st.container(key="hero_dots", horizontal=True, gap="small"):
+            for position in range(len(images)):
+                if st.button(
+                    f"Image {position + 1}",
+                    key=f"hero_dot_{position}",
+                    type="secondary",
+                    help=f"Show image {position + 1}",
+                ):
+                    st.session_state[index_key] = position
+                    st.rerun()
+
+
+def _open_item(item: dict) -> None:
+    """Run an item's action: a callback, a page path, or a page object."""
+    on_click = item.get("on_click")
+    if on_click is not None:
+        on_click()
+        return
+    navigation_path = item.get("navigation_path")
+    if navigation_path is not None:
+        st.session_state["requested_page_path"] = navigation_path
+        st.rerun(scope="app")
+    page = item.get("page")
+    if page is not None:
+        st.switch_page(page)
+    st.rerun()
+
+
+def open_item(item: dict) -> None:
+    """Public wrapper so pages/layouts can trigger a navigation item's action."""
+    _open_item(item)
+
+
+def render_nav_bar(
+    items: list,
+    *,
+    key: str,
+    active_label: str | None = None,
+    trailing=None,
+    horizontal: bool = True,
+    show_help: bool = True,
+) -> None:
+    """A row (or column) of navigation buttons; the item matching active_label is highlighted.
+
+    Item fields used: key, label, optional icon (":material/...:"), description,
+    type ("primary" / "secondary" / "tertiary") to force a style, and the action
+    fields handled by _open_item. `trailing` is an optional callable rendered last.
+    """
+    with st.container(
+        key=key,
+        horizontal=horizontal,
+        gap="small",
+        vertical_alignment="center" if horizontal else "top",
+    ):
+        for item in items:
+            button_type = item.get("type") or (
+                "primary" if item["label"] == active_label else "secondary"
             )
+            if st.button(
+                item["label"],
+                key=f"{key}_{item['key']}",
+                type=button_type,
+                icon=item.get("icon"),
+                help=(item.get("description") or None) if show_help else None,
+                width="content" if horizontal else "stretch",
+            ):
+                _open_item(item)
+        if trailing is not None:
+            trailing()
 
 
 def render_tile_grid(
@@ -141,18 +226,7 @@ def render_tile_grid(
 
                     if clicked:
                         st.session_state[state_key] = item["key"]
-                        on_click = item.get("on_click")
-                        if on_click is not None:
-                            on_click()
-                            continue
-                        navigation_path = item.get("navigation_path")
-                        if navigation_path is not None:
-                            st.session_state["requested_page_path"] = navigation_path
-                            st.rerun(scope="app")
-                        page = item.get("page")
-                        if page is not None:
-                            st.switch_page(page)
-                        st.rerun()
+                        _open_item(item)
 
     return st.session_state[state_key]
 
@@ -165,3 +239,52 @@ def render_company_footer(company_name: str) -> None:
         "</div>",
         unsafe_allow_html=True,
     )
+
+
+# ---------- Readable table headings (display only) ----------
+_ACRONYMS = {"id": "ID", "sms": "SMS", "pin": "PIN", "otp": "OTP", "gps": "GPS", "qr": "QR", "url": "URL"}
+
+
+def pretty_column_label(name: str) -> str:
+    """customer_id -> Customer ID. Names that are already readable are returned unchanged."""
+    if not isinstance(name, str) or ("_" not in name and not name.islower()):
+        return name
+    words = [w for w in name.replace("_", " ").split(" ") if w]
+    if not words:
+        return name
+    out = [_ACRONYMS.get(w.lower(), w) for w in words]
+    if out[0] == words[0]:
+        out[0] = out[0][:1].upper() + out[0][1:]
+    return " ".join(out)
+
+
+def install_table_labels() -> None:
+    """Show snake_case DataFrame columns with readable headings in st.dataframe.
+
+    Only the on-screen header label changes (via column_config); the data, the
+    column names used by the code and any exports are untouched. Columns the
+    caller already configured are left alone.
+    """
+    if getattr(st.dataframe, "_gt_labels", False):
+        return
+    original = st.dataframe
+
+    def dataframe(data=None, *args, column_config=None, **kwargs):
+        try:
+            raw_columns = getattr(data, "columns", None)
+            columns = list(raw_columns) if raw_columns is not None else []
+            if columns and (column_config is None or isinstance(column_config, dict)):
+                config = dict(column_config or {})
+                for column in columns:
+                    if isinstance(column, str) and column not in config:
+                        label = pretty_column_label(column)
+                        if label != column:
+                            config[column] = label
+                column_config = config or column_config
+        except Exception:
+            pass
+        return original(data, *args, column_config=column_config, **kwargs)
+
+    dataframe._gt_labels = True
+    dataframe.__doc__ = original.__doc__
+    st.dataframe = dataframe

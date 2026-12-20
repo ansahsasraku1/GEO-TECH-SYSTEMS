@@ -6,9 +6,10 @@ import streamlit as st
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+import admin_panels
 import config
 from reminders import normalize_gh_phone
-from utils import auth, storage, ui
+from utils import activity, auth, storage, ui
 
 me = auth.require_role(config.ROLE_ADMIN)
 
@@ -21,6 +22,12 @@ TABLE_TITLES = {
     "status_log": "Status Log",
     "expected_visits": "Expected Visits",
     "attendance": "Attendance",
+    "overtime": "Overtime",
+    "overtime_staff": "Overtime Staff",
+    "attendance_corrections": "Attendance Corrections",
+    "activity_log": "Activity Log",
+    "messages": "Staff Messages",
+    "message_reads": "Message Reads",
 }
 EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -49,7 +56,7 @@ def build_excel(tables: list) -> bytes:
             df = storage.read_table(t)
             if t == "users":
                 df = df.drop(columns=["pin"])           # PINs are never exported
-            sheet = TABLE_TITLES[t]
+            sheet = TABLE_TITLES.get(t, t)[:31]
             df.to_excel(writer, sheet_name=sheet, index=False)
             ws = writer.sheets[sheet]
             ws.freeze_panes = "A2"
@@ -72,7 +79,32 @@ except storage.StorageError as e:
 st.title("Admin")
 ui.show_flash()
 
-tab_users, tab_data, tab_export = st.tabs(["Users", "View all data", "Export to Excel"])
+_pending = admin_panels.pending_count()
+(tab_users, tab_hours, tab_ot, tab_att, tab_corr, tab_log, tab_data, tab_export) = st.tabs([
+    ":material/group: Users",
+    ":material/schedule: Working hours",
+    ":material/more_time: Overtime",
+    ":material/fact_check: Attendance report",
+    f":material/edit_note: Corrections{f' ({_pending} pending)' if _pending else ''}",
+    ":material/history: Activity log",
+    ":material/table_view: View all data",
+    ":material/download: Export to Excel",
+])
+
+with tab_hours:
+    admin_panels.render_work_hours_settings(me)
+
+with tab_ot:
+    admin_panels.render_overtime_admin(me)
+
+with tab_att:
+    admin_panels.render_attendance_report(me, key="adm_attrep")
+
+with tab_corr:
+    admin_panels.render_correction_request(me)
+
+with tab_log:
+    admin_panels.render_activity_log(me)
 
 # ======================= USERS =======================
 with tab_users:
@@ -107,7 +139,7 @@ with tab_users:
                 f"PIN * ({config.PIN_MIN_LENGTH} to {config.PIN_MAX_LENGTH} digits)",
                 max_chars=config.PIN_MAX_LENGTH, key=f"nu_pin_{k}",
             )
-            create = st.form_submit_button("Create user", type="primary")
+            create = st.form_submit_button("Create user", type="primary", icon=":material/person_add:")
 
         if create:
             full_name = full_name.strip()
@@ -204,7 +236,7 @@ with tab_users:
             is_active = st.checkbox(
                 "Account active", value=row["active"].lower() == "yes", key=f"eu_active_{uid}_{e}"
             )
-            save = st.form_submit_button("Save changes", type="primary")
+            save = st.form_submit_button("Save changes", type="primary", icon=":material/save:")
         if is_me:
             st.caption("This is your own account: you cannot deactivate it or remove your Administrator role.")
 
@@ -267,7 +299,7 @@ with tab_users:
 # ======================= VIEW ALL DATA =======================
 with tab_data:
     table = st.selectbox(
-        "Table", list(storage.TABLES), format_func=lambda t: TABLE_TITLES[t], key="adm_table"
+        "Table", list(storage.TABLES), format_func=lambda t: TABLE_TITLES.get(t, t), key="adm_table"
     )
     try:
         df = storage.read_table(table)
@@ -293,9 +325,9 @@ with tab_export:
     st.write("Download your data as one Excel file with one sheet per table. PINs are never included.")
     chosen = st.multiselect(
         "Tables to include", list(storage.TABLES), default=list(storage.TABLES),
-        format_func=lambda t: TABLE_TITLES[t], key="adm_export_tables",
+        format_func=lambda t: TABLE_TITLES.get(t, t), key="adm_export_tables",
     )
-    if st.button("Prepare Excel file", type="primary", disabled=not chosen):
+    if st.button("Prepare Excel file", type="primary", disabled=not chosen, icon=":material/table:"):
         try:
             slug = re.sub(r"[^A-Za-z0-9]+", "_", config.COMPANY_NAME).strip("_") or "company"
             st.session_state["adm_export"] = (
@@ -303,9 +335,12 @@ with tab_export:
                 f"{slug}_data_{storage.today_str()}.xlsx",
                 storage.now_str(),
             )
+            activity.record("Reports & exports", "Exported data to Excel",
+                            ", ".join(TABLE_TITLES.get(t, t) for t in chosen))
         except storage.StorageError as e:
             st.error(str(e))
     ready = st.session_state.get("adm_export")
     if ready:
-        st.download_button("Download Excel file", data=ready[0], file_name=ready[1], mime=EXCEL_MIME)
+        st.download_button("Download Excel file", data=ready[0], file_name=ready[1], mime=EXCEL_MIME,
+                           type="primary", icon=":material/download:")
         st.caption(f"Prepared at {ready[2]}. Press 'Prepare Excel file' again to get the latest data.")

@@ -20,6 +20,12 @@ class FakeResult:
 
 
 class StorageBackendTests(unittest.TestCase):
+    def setUp(self):
+        # These tests count exact database calls; the activity-log hook is tested separately.
+        hooks = patch("utils.storage._WRITE_HOOKS", [])
+        hooks.start()
+        self.addCleanup(hooks.stop)
+
     def test_database_url_selects_postgres_when_backend_is_not_explicit(self):
         def secret(name, default=""):
             return {"DATABASE_URL": "postgresql://example"}.get(name, default)

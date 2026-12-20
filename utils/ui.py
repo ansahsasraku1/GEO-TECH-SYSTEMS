@@ -53,12 +53,94 @@ def _logo_uri() -> str:
     return ""
 
 
-@st.fragment(run_every=1)
-def top_bar(title: str, subtitle: str):
-    """Updates every second so the clock is live. The CSS keeps it fixed at the top while scrolling."""
+def logo_uri() -> str:
+    """Company logo as a data URI ("" if the file is missing)."""
+    return _logo_uri()
+
+
+_CLOCK_COMPONENT = st.components.v2.component(
+    "geotech_live_clock",
+    html='<div class="tb-clock"><span class="tb-date"></span><span class="tb-time"></span></div>',
+    css="""
+    .tb-clock {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      padding-left: 1rem;
+      border-left: 1px solid #e2e7f0;
+      line-height: 1.25;
+      white-space: nowrap;
+      font-family: "Inter", "Source Sans", "Segoe UI", system-ui, sans-serif;
+    }
+    .tb-date { color: #5d6a82; font-size: 0.78rem; font-weight: 500; }
+    .tb-time { color: #0b3d91; font-size: 1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    @media (max-width: 767px) {
+      .tb-clock { padding-left: 0.6rem; }
+      .tb-date { display: none; }
+      .tb-time { font-size: 0.85rem; }
+    }
+    """,
+    js="""
+    export default function (component) {
+      const { parentElement, data } = component
+      const dateEl = parentElement.querySelector(".tb-date")
+      const timeEl = parentElement.querySelector(".tb-time")
+      if (!dateEl || !timeEl || !data) return
+
+      // Start from the server's clock (storage.now(), company timezone) and tick locally.
+      dateEl.textContent = data.date
+      timeEl.textContent = data.time
+      const serverStart = Number(data.epoch_ms)
+      const offsetMs = Number(data.offset_min) * 60000
+      const clientStart = Date.now()
+      const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+      const pad = (n) => String(n).padStart(2, "0")
+
+      const tick = () => {
+        const t = new Date(serverStart + (Date.now() - clientStart) + offsetMs)  // read with getUTC*
+        const h = t.getUTCHours()
+        dateEl.textContent = `${days[t.getUTCDay()]}, ${pad(t.getUTCDate())} ${months[t.getUTCMonth()]} ${t.getUTCFullYear()}`
+        timeEl.textContent = `${pad(h % 12 || 12)}:${pad(t.getUTCMinutes())}:${pad(t.getUTCSeconds())} ${h < 12 ? "AM" : "PM"}`
+      }
+
+      if (parentElement.__gtClockTimer) clearInterval(parentElement.__gtClockTimer)
+      parentElement.__gtClockTimer = setInterval(tick, 1000)
+      return () => clearInterval(parentElement.__gtClockTimer)
+    }
+    """,
+)
+
+
+def _live_clock():
+    """Live date and time.
+
+    The clock starts from storage.now() (the company timezone) on every run and then
+    ticks in the browser, so it needs no server reruns. (A once-per-second server
+    fragment could interrupt the first page load after login.)
+    """
     t = storage.now()
+    offset = t.utcoffset()
+    _CLOCK_COMPONENT(
+        key="live_clock",
+        data={
+            "epoch_ms": t.timestamp() * 1000,
+            "offset_min": offset.total_seconds() / 60 if offset else 0,
+            "date": t.strftime("%a, %d %b %Y"),
+            "time": t.strftime("%I:%M:%S %p"),
+        },
+        width="content",
+    )
+
+
+def top_bar(title: str, subtitle: str):
+    """Company header: logo, name, welcome line and the live clock.
+
+    The logo and name render once per run; the clock ticks in the browser.
+    The surrounding container (key "topbar") is made sticky by styles.py.
+    """
     logo = _logo_uri()
-    img = f'<img class="tb-logo" src="{logo}">' if logo else ""
+    img = f'<img class="tb-logo" src="{logo}" alt="">' if logo else ""
     st.markdown(
         '<div class="tb">'
         f"{img}"
@@ -66,10 +148,10 @@ def top_bar(title: str, subtitle: str):
         f'<div class="tb-title">{html.escape(title)}</div>'
         f'<div class="tb-sub">{html.escape(subtitle)}</div>'
         "</div>"
-        f'<div class="tb-clock">{t.strftime("%a, %d %b %Y  ·  %I:%M:%S %p")}</div>'
         "</div>",
         unsafe_allow_html=True,
     )
+    _live_clock()
 
 
 # ---------- Background carousel ----------

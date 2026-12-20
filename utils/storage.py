@@ -2,6 +2,8 @@
 import json
 import os
 import re
+import threading
+import time as _time
 from contextlib import contextmanager
 from datetime import date, datetime, time
 from pathlib import Path
@@ -55,9 +57,69 @@ TABLES = {
         "file": "attendance.csv", "id_col": "att_id", "prefix": "A",
         "columns": ["att_id", "user_id", "username", "date", "sign_in_time", "sign_out_time",
                     "sign_in_ip", "sign_out_ip", "device", "sign_in_distance_m",
-                    "sign_in_accuracy_m", "sign_out_distance_m", "sign_out_accuracy_m"],
+                    "sign_in_accuracy_m", "sign_out_distance_m", "sign_out_accuracy_m",
+                    "session_type", "overtime_id", "effective_start", "sign_out_method",
+                    "note"],
+    },
+    # Overtime windows scheduled by an administrator.
+    "overtime": {
+        "file": "overtime.csv", "id_col": "ot_id", "prefix": "OT",
+        "columns": ["ot_id", "date", "start_time", "end_time", "reason", "status",
+                    "created_by", "created_at", "cancelled_by", "cancelled_at"],
+    },
+    # Which staff members are approved for each overtime window.
+    "overtime_staff": {
+        "file": "overtime_staff.csv", "id_col": "assign_id", "prefix": "OA",
+        "columns": ["assign_id", "ot_id", "user_id", "active", "added_by", "added_at",
+                    "removed_by", "removed_at"],
+    },
+    # Attendance fixes proposed by an administrator and approved by a manager.
+    "attendance_corrections": {
+        "file": "attendance_corrections.csv", "id_col": "corr_id", "prefix": "COR",
+        "columns": ["corr_id", "att_id", "user_id", "date", "original_sign_in",
+                    "original_sign_out", "new_sign_in", "new_sign_out", "reason", "status",
+                    "requested_by", "requested_by_id", "requested_at", "reviewed_by",
+                    "reviewed_by_id", "reviewed_at", "review_note"],
+    },
+    # Everything anybody does in the app.
+    "activity_log": {
+        "file": "activity_log.csv", "id_col": "log_id", "prefix": "ACT",
+        "columns": ["log_id", "timestamp", "user_id", "username", "full_name", "role",
+                    "category", "action", "details", "record_table", "record_id"],
+    },
+    # Staff messages: to one person, or to everyone (recipient_id = "ALL").
+    "messages": {
+        "file": "messages.csv", "id_col": "msg_id", "prefix": "M",
+        "columns": ["msg_id", "sent_at", "sender_id", "sender_name", "recipient_id",
+                    "recipient_name", "body"],
+    },
+    # Who has read which message.
+    "message_reads": {
+        "file": "message_reads.csv", "id_col": "read_id", "prefix": "MR",
+        "columns": ["read_id", "msg_id", "user_id", "read_at"],
     },
 }
+
+# Called after every successful write: hook(operation, table, record_id, data).
+# utils/activity.py registers the activity-log recorder here.
+_WRITE_HOOKS = []
+
+
+def register_write_hook(hook) -> None:
+    if hook not in _WRITE_HOOKS:
+        _WRITE_HOOKS.append(hook)
+
+
+def _notify(operation: str, table: str, record_id: str, data: dict) -> None:
+    if operation == "setting":
+        invalidate_cache(f"setting:{record_id}")
+    else:
+        invalidate_cache(table)
+    for hook in list(_WRITE_HOOKS):
+        try:
+            hook(operation, table, str(record_id or ""), dict(data or {}))
+        except Exception:      # logging must never break the action itself
+            pass
 
 _LOCK_PATH = os.path.join(config.DATA_DIR, ".storage.lock")
 _AUXILIARY_TABLES = ("app_settings", "estimates", "reminder_logs", "app_assets")
@@ -82,7 +144,21 @@ _POSTGRES_COLUMN_TYPES = {
         "sign_in_accuracy_m": "float",
         "sign_out_distance_m": "float",
         "sign_out_accuracy_m": "float",
+        "effective_start": "time",
     },
+    "overtime": {
+        "date": "date", "start_time": "time", "end_time": "time",
+        "created_at": "timestamp", "cancelled_at": "timestamp",
+    },
+    "overtime_staff": {"added_at": "timestamp", "removed_at": "timestamp"},
+    "attendance_corrections": {
+        "date": "date", "original_sign_in": "time", "original_sign_out": "time",
+        "new_sign_in": "time", "new_sign_out": "time",
+        "requested_at": "timestamp", "reviewed_at": "timestamp",
+    },
+    "activity_log": {"timestamp": "timestamp"},
+    "messages": {"sent_at": "timestamp"},
+    "message_reads": {"read_at": "timestamp"},
     "app_assets": {"updated_at": "timestamp"},
 }
 
@@ -203,6 +279,39 @@ def _ensure_postgres_initial_admin(connection) -> None:
     )
 
 
+# ---------- Connection pool ----------
+# Opening a secure connection to Supabase takes a noticeable fraction of a second.
+# A small pool keeps a few connections open and reuses them for every query.
+_POOLS = {}
+_POOL_LOCK = threading.Lock()
+
+
+def _pool_for(database_url: str, sslmode: str):
+    try:
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+    except ImportError:
+        return None                       # fall back to one connection per query
+    key = (database_url, sslmode)
+    with _POOL_LOCK:
+        pool = _POOLS.get(key)
+        if pool is None or pool.closed:
+            pool = ConnectionPool(
+                database_url,
+                min_size=1,
+                max_size=6,
+                timeout=20,
+                max_idle=240,             # Supabase drops idle connections; refresh first
+                check=ConnectionPool.check_connection,
+                kwargs={"row_factory": dict_row, "prepare_threshold": None,
+                        "connect_timeout": 10, "sslmode": sslmode},
+                name="geotech",
+                open=True,
+            )
+            _POOLS[key] = pool
+    return pool
+
+
 @contextmanager
 def _postgres_connection():
     try:
@@ -225,6 +334,13 @@ def _postgres_connection():
         sslmode = conninfo.get("sslmode", "require").lower()
         if sslmode not in {"require", "verify-ca", "verify-full"}:
             sslmode = "require"
+        pool = _pool_for(database_url, sslmode)
+        if pool is not None:
+            # Commits when the block succeeds, rolls back on an error, then returns
+            # the connection to the pool.
+            with pool.connection() as pooled:
+                yield pooled
+            return
         connection = psycopg.connect(
             database_url,
             row_factory=dict_row,
@@ -245,9 +361,48 @@ def _postgres_connection():
             f"PostgreSQL operation failed ({type(exc).__name__}). Check the "
             "connection URI, SSL mode, schema, and database permissions."
         ) from None
+    except Exception as exc:              # pool timeout and similar
+        if type(exc).__name__ == "PoolTimeout":
+            raise StorageError("The database is busy. Please try again in a moment.") from None
+        raise
     finally:
         if connection is not None:
             connection.close()
+
+
+# ---------- Short read cache ----------
+# One click can ask for the same table many times. Results are kept for a few
+# seconds and forgotten as soon as anything is saved to that table, so people
+# always see their own changes immediately.
+CACHE_SECONDS = 5.0
+_CACHE = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def _cache_get(key):
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+    if hit is None:
+        return None
+    stamp, value = hit
+    if _time.monotonic() - stamp > CACHE_SECONDS:
+        return None
+    return value
+
+
+def _cache_put(key, value) -> None:
+    with _CACHE_LOCK:
+        _CACHE[key] = (_time.monotonic(), value)
+
+
+def invalidate_cache(table: str | None = None) -> None:
+    """Forget cached reads for one table (or everything)."""
+    with _CACHE_LOCK:
+        if table is None:
+            _CACHE.clear()
+        else:
+            for key in [k for k in _CACHE if k[1] == table]:
+                _CACHE.pop(key, None)
 
 
 def _table_columns(table: str) -> list:
@@ -361,8 +516,33 @@ def init_storage() -> None:
 
 def read_table(table: str) -> pd.DataFrame:
     """Return the whole table as a DataFrame (all values are text)."""
+    _table_columns(table)
+    postgres = _use_postgres()
+    if postgres:
+        key = ("pg", table)
+    else:
+        try:
+            key = ("csv", table, os.path.getmtime(_path(table)), config.DATA_DIR)
+        except OSError:
+            key = None
+    if key is not None:
+        cached = _cache_get(key)
+        if cached is not None:
+            return cached.copy()
+    df = _read_table_uncached(table, postgres)
+    if key is not None and not postgres:
+        try:                                  # file may have been created just now
+            key = ("csv", table, os.path.getmtime(_path(table)), config.DATA_DIR)
+        except OSError:
+            key = None
+    if key is not None:
+        _cache_put(key, df)
+    return df.copy()
+
+
+def _read_table_uncached(table: str, postgres: bool) -> pd.DataFrame:
     columns = _table_columns(table)
-    if _use_postgres():
+    if postgres:
         from psycopg import sql
 
         with _postgres_connection() as connection:
@@ -412,7 +592,9 @@ def append_row(table: str, row: dict) -> dict:
 
     if _use_postgres():
         with _postgres_connection() as connection:
-            return _append_postgres_row(connection, table, new)
+            saved = _append_postgres_row(connection, table, new)
+        _notify("create", table, saved.get(cfg["id_col"], ""), saved)
+        return saved
 
     with _locked():
         df = _read_df(table)                 # reload right before writing
@@ -423,6 +605,7 @@ def append_row(table: str, row: dict) -> dict:
             new["created_at"] = now_str()
         df = pd.DataFrame([new]) if df.empty else pd.concat([df, pd.DataFrame([new])], ignore_index=True)
         _write_df(table, df)
+    _notify("create", table, new.get(cfg["id_col"], ""), new)
     return new
 
 
@@ -432,7 +615,9 @@ def append_job_with_status(job: dict, status_log: dict) -> dict:
             saved_job = _append_postgres_row(connection, "jobs", job)
             log = dict(status_log)
             log["job_id"] = saved_job["job_id"]
-            _append_postgres_row(connection, "status_log", log)
+            saved_log = _append_postgres_row(connection, "status_log", log)
+        _notify("create", "jobs", saved_job.get("job_id", ""), saved_job)
+        _notify("create", "status_log", saved_log.get("log_id", ""), saved_log)
         return saved_job
 
     saved_job = append_row("jobs", job)
@@ -495,6 +680,8 @@ def transition_job_status(
             "changed_at": now_str(),
         })
 
+    _notify("update", "jobs", job_id, {**updates, "_old_status": current["status"],
+                                        "serial_number": current["serial_number"]})
     return "updated", current["serial_number"]
 
 
@@ -522,6 +709,7 @@ def upsert_expected_visit(visit: dict) -> None:
                 """,
                 values,
             )
+        _notify("update", "expected_visits", new["serial_number"], new)
         return
 
     existing = read_table("expected_visits")
@@ -569,6 +757,8 @@ def update_row(table: str, id_value: str, updates: dict) -> bool:
                 ),
                 (*safe_updates.values(), str(id_value)),
             )
+        if result.rowcount > 0:
+            _notify("update", table, id_value, updates)
         return result.rowcount > 0
 
     with _locked():
@@ -580,6 +770,7 @@ def update_row(table: str, id_value: str, updates: dict) -> bool:
             if col in df.columns:
                 df.loc[mask, col] = _clean(val)
         _write_df(table, df)
+    _notify("update", table, id_value, updates)
     return True
 
 
@@ -605,6 +796,8 @@ def update_user_account(user_id: str, username: str, updates: dict) -> bool:
                 ).format(assignments),
                 (*safe_updates.values(), str(user_id), str(username)),
             )
+        if result.rowcount > 0:
+            _notify("update", "users", user_id, safe_updates)
         return result.rowcount > 0
 
     with _locked():
@@ -615,6 +808,7 @@ def update_user_account(user_id: str, username: str, updates: dict) -> bool:
         for column, value in safe_updates.items():
             df.loc[mask, column] = value
         _write_df("users", df)
+    _notify("update", "users", user_id, safe_updates)
     return True
 
 
@@ -650,14 +844,29 @@ def write_table(table: str, df: pd.DataFrame) -> None:
                             for record in df.itertuples(index=False, name=None)
                         ),
                     )
+        _notify("replace", table, "", {"rows": len(df)})
         return
     with _locked():
         _write_df(table, df)
+    _notify("replace", table, "", {"rows": len(df)})
+
+
+_MISSING = object()
 
 
 def read_app_setting(key: str, default=None):
     if not re.fullmatch(r"[a-z0-9_-]+", key):
         raise StorageError("Invalid application setting key.")
+    cache_key = ("setting", f"setting:{key}", config.DATA_DIR)
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return default if cached is _MISSING else json.loads(cached)
+    value = _read_app_setting_uncached(key, _MISSING)
+    _cache_put(cache_key, _MISSING if value is _MISSING else json.dumps(value))
+    return default if value is _MISSING else value
+
+
+def _read_app_setting_uncached(key: str, default=None):
     if _use_postgres():
         with _postgres_connection() as connection:
             row = connection.execute(
@@ -688,6 +897,7 @@ def write_app_setting(key: str, value) -> None:
                 """,
                 (key, Jsonb(value)),
             )
+        _notify("setting", "app_settings", key, {})
         return
 
     path = Path(config.DATA_DIR) / f"{key}.json"
@@ -701,6 +911,7 @@ def write_app_setting(key: str, value) -> None:
     finally:
         if tmp.exists():
             tmp.unlink()
+    _notify("setting", "app_settings", key, {})
 
 
 def read_app_asset(key: str):
@@ -750,6 +961,7 @@ def append_estimate(record: dict) -> None:
 
         with _postgres_connection() as connection:
             connection.execute("INSERT INTO estimates (data) VALUES (%s)", (Jsonb(record),))
+        _notify("create", "estimates", record.get("number", ""), record)
         return
 
     path = Path(config.DATA_DIR) / "estimates.xlsx"
@@ -758,6 +970,7 @@ def append_estimate(record: dict) -> None:
         pd.concat([old, pd.DataFrame([record])], ignore_index=True).to_excel(path, index=False)
     except (OSError, PermissionError, ValueError) as exc:
         raise StorageError(f"Could not save estimate history: {exc}") from exc
+    _notify("create", "estimates", record.get("number", ""), record)
 
 
 def read_estimates() -> pd.DataFrame:
@@ -809,6 +1022,7 @@ def append_reminder_log(record: dict, columns: list) -> None:
             connection.execute(
                 "INSERT INTO reminder_logs (data) VALUES (%s)", (Jsonb(record),)
             )
+        _notify("create", "reminder_logs", "", record)
         return
 
     path = Path(config.DATA_DIR) / "reminder_log.xlsx"
@@ -819,3 +1033,4 @@ def append_reminder_log(record: dict, columns: list) -> None:
         )
     except (OSError, PermissionError, ValueError) as exc:
         raise StorageError(f"Could not save reminder history: {exc}") from exc
+    _notify("create", "reminder_logs", "", record)
