@@ -35,7 +35,7 @@ TIMEZONE = "Africa/Accra"
 # Decimal-degree coordinates (e.g. 5.6037, -0.1870). Attendance stays disabled until set.
 OFFICE_LATITUDE = 5.567989
 OFFICE_LONGITUDE = -0.206333
-ATTENDANCE_RADIUS_METERS = 300000
+ATTENDANCE_RADIUS_METERS = 150          # metres around the office; sign-ins need distance + GPS accuracy inside this
 # Optional absolute attendance-page URL for the QR code. Blank uses the current page URL.
 ATTENDANCE_APP_URL = "https://geotechsystems.streamlit.app/Sign_Attendance"
 
