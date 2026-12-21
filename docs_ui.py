@@ -186,8 +186,6 @@ def _add_instrument_form(cid: str, inst_labels: dict, items: list) -> None:
 
         reasons = st.pills("Work requested *", config.REASON_TYPES, selection_mode="multi",
                            key=f"jc_reasons_{n}")
-        work_notes = st.text_input("Work requested — details", key=f"jc_work_{n}",
-                                   placeholder="e.g. Complete assessment")
         accessories = st.pills("Accessories received", config.ACCESSORIES, selection_mode="multi",
                                key=f"jc_acc_{n}")
         c1, c2 = st.columns([1, 3])
@@ -218,7 +216,7 @@ def _add_instrument_form(cid: str, inst_labels: dict, items: list) -> None:
             items.append({
                 "instrument_id": "" if pick == "__new__" else pick,
                 "new": {k: str(v).strip() for k, v in new.items()} if pick == "__new__" else None,
-                "reasons": list(reasons), "work_notes": work_notes,
+                "reasons": list(reasons),
                 "accessories": list(accessories or []), "batteries": int(batteries),
                 "other_accessories": other_acc, "faults": list(faults or []), "fault_notes": fault_notes,
             })
@@ -343,7 +341,10 @@ def _pick_and_print(df: pd.DataFrame, kind: str, user: dict, key: str, label) ->
 
 def render_archive(user: dict) -> None:
     st.subheader("Archive")
-    card_tab, wb_tab = st.tabs(["Job cards", "Waybills"])
+    card_tab, wb_tab, est_tab = st.tabs(["Job cards", "Waybills", "Repair estimates"])
+    with est_tab:
+        from estimate import render_estimate_archive
+        render_estimate_archive()
     with card_tab:
         all_cards = storage.read_table("job_cards")
         search, year, month, itype = _period_filters("arc_jc", all_cards["date"], with_type=True)

@@ -25,7 +25,7 @@ TEXT = {
     "sign_attendance": "Sign in or out at the office.",
     "my_account": "Change your PIN and phone number.",
     "messages": "Chat with one colleague or send a note to everyone.",
-    "documents": "Find and reprint job cards and waybills.",
+    "documents": "Find and reprint job cards, waybills and repair estimates.",
 }
 
 now = storage.now()

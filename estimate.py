@@ -359,7 +359,8 @@ def html_to_pdf_bytes(page_html: str):
 # --------------------------------------------------------------------------
 # SAVING
 # --------------------------------------------------------------------------
-def save_estimate_record(data: dict, services: list, faulty: list, totals: dict) -> None:
+def save_estimate_record(data: dict, services: list, faulty: list, totals: dict,
+                         checklist: list | None = None) -> None:
     record = {
         "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "number": data["number"], "date": data["date_text"],
@@ -367,7 +368,11 @@ def save_estimate_record(data: dict, services: list, faulty: list, totals: dict)
         "job_ref": data["job_ref"], "prepared_by": data["prepared_by"],
         "subtotal": totals["subtotal"], "levy": totals["levy"],
         "vat": totals["vat"], "total": totals["total"],
-        "items_json": json.dumps({"services": services, "faulty": faulty}),
+        "items_json": json.dumps({"services": services, "faulty": faulty,
+                                  "checklist": list(checklist or [])}),
+        # kept so the estimate can be printed again from the archive
+        "address": data.get("address", ""), "country": data.get("country", ""),
+        "po": data.get("po", ""), "prepared_role": data.get("prepared_role", ""),
     }
     storage.append_estimate(record)
 
@@ -395,6 +400,92 @@ def render_estimate_history() -> None:
         alt="Saved repair estimate summaries",
         hide_index=True,
     )
+
+
+def estimate_html_from_record(record: dict) -> str:
+    """Rebuild a saved estimate's printable page (for the archive)."""
+    settings = load_settings()
+    try:
+        items = json.loads(record.get("items_json") or "{}")
+    except (TypeError, ValueError):
+        items = {}
+    services, faulty = items.get("services", []), items.get("faulty", [])
+    checklist = items.get("checklist") or DEFAULT_CHECKLIST
+
+    def num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return 0.0
+
+    totals = {k: num(record.get(k)) for k in ("subtotal", "levy", "vat", "total")}
+    data = {k: str(record.get(k, "") or "") for k in (
+        "number", "customer", "address", "attn", "phone", "country", "po", "job_ref",
+        "prepared_by", "prepared_role")}
+    data["date_text"] = str(record.get("date", "") or "")
+    return build_estimate_html(data, services, faulty, checklist, totals, settings)
+
+
+def render_estimate_archive() -> None:
+    """Search saved estimates and print one again."""
+    import calendar
+    try:
+        est = storage.read_estimates()
+    except storage.StorageError as exc:
+        st.error(str(exc))
+        return
+    if est.empty:
+        st.info("No saved repair estimates yet. They appear here once the Workshop saves one.")
+        return
+    est = est.copy()
+    for col in ("saved_at", "number", "date", "customer", "attn", "phone", "job_ref",
+                "prepared_by", "total"):
+        if col not in est.columns:
+            est[col] = ""
+    est["saved_at"] = est["saved_at"].astype(str)
+    years = sorted({v[:4] for v in est["saved_at"] if v[:4].isdigit()}, reverse=True)
+    c1, c2, c3 = st.columns([2.2, 1, 1])
+    q = c1.text_input("Search", key="arc_est_q", placeholder="Customer, estimate no. or job ref")
+    year = c2.selectbox("Year", ["All"] + years, key="arc_est_year")
+    month = c3.selectbox("Month", ["All"] + list(range(1, 13)), key="arc_est_month",
+                         format_func=lambda m: m if m == "All" else calendar.month_name[m])
+    if year != "All":
+        est = est[est["saved_at"].str[:4] == year]
+    if month != "All":
+        est = est[est["saved_at"].str[5:7] == f"{month:02d}"]
+    if q.strip():
+        hay = est[["customer", "number", "job_ref", "attn", "phone"]].astype(str).agg(" ".join, axis=1)
+        est = est[hay.str.lower().str.contains(q.strip().lower(), regex=False)]
+    est = est.sort_values("saved_at", ascending=False)
+    if est.empty:
+        st.info("Nothing matches these filters.")
+        return
+    page = est.head(200).reset_index(drop=True)
+    st.caption(f"{len(est)} found" + (" — showing the latest 200" if len(est) > 200 else ""))
+    view = page[["number", "date", "customer", "attn", "job_ref", "prepared_by", "total"]].rename(columns={
+        "number": "Estimate No.", "date": "Date", "customer": "Customer", "attn": "Attention",
+        "job_ref": "Job ref", "prepared_by": "Prepared by", "total": "Total (GH¢)"})
+    event = st.dataframe(view, hide_index=True, width="stretch", on_select="rerun",
+                         selection_mode="single-row", key="arc_est_table")
+    rows = event.selection.rows if event and event.selection else []
+    if not rows:
+        st.caption("Click a row to open the estimate and print it again.")
+        return
+    record = page.iloc[rows[0]].to_dict()
+    page_html = estimate_html_from_record(record)
+    safe = str(record.get("number", "estimate")).replace("/", "-").replace(" ", "_")
+    with st.container(border=True):
+        st.markdown(f"**Estimate {html.escape(str(record.get('number', '')))}** — "
+                    f"{html.escape(str(record.get('customer', '')))}")
+        st.caption("Use the Print button at the top of the preview, or download it.")
+        d1, d2 = st.columns(2)
+        d1.download_button("Download as HTML", page_html, file_name=f"estimate_{safe}.html",
+                           mime="text/html", key=f"arc_est_html_{safe}")
+        pdf = html_to_pdf_bytes(page_html)
+        if pdf:
+            d2.download_button("Download as PDF", pdf, file_name=f"estimate_{safe}.pdf",
+                               mime="application/pdf", key=f"arc_est_pdf_{safe}")
+        components.html(page_html, height=1250, scrolling=True)
 
 
 # --------------------------------------------------------------------------
@@ -468,7 +559,7 @@ def render_estimate_page(prepared_by_default: str = "", prepared_role_default: s
             checklist = [l.strip() for l in checklist_text.splitlines() if l.strip()]
             page_html = build_estimate_html(data, services, faulty, checklist, totals, settings)
             try:
-                save_estimate_record(data, services, faulty, totals)
+                save_estimate_record(data, services, faulty, totals, checklist)
                 # bump the running number only if the auto-number was used
                 if number == make_estimate_number(settings, est_date):
                     settings["next_wi_number"] += 1

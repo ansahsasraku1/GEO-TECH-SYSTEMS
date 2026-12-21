@@ -9,7 +9,7 @@ user = auth.require_role(
     config.ROLE_ADMIN, config.ROLE_NATIONAL_SERVICE,
 )
 
-st.title("Job cards & waybills")
-st.caption("Every job card and waybill printed at Reception is kept here. Search by customer, "
+st.title("Archive")
+st.caption("Every job card, waybill and repair estimate is kept here. Search by customer, "
            "filter by month, year or instrument type, and print again.")
 docs_ui.render_archive(user)

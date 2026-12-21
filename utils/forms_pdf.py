@@ -190,7 +190,7 @@ def job_card_pdf(card: dict, items: list, printed_by: str = "") -> bytes:
             fault_rows.append(_p(flt["notes"]))
 
         work = [_p("WORK REQUESTED BY CUSTOMER", "head"),
-                _checks(config.REASON_TYPES, reasons, 5, WIDTH)]
+                _checks(config.REASON_TYPES, reasons, 3, WIDTH)]
         if job.get("description"):
             work.append(_p(job["description"]))
 

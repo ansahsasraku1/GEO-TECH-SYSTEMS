@@ -77,7 +77,8 @@ DEPARTMENTS = [
 
 # ---------- Jobs ----------
 # Work requested on a job card (several can be ticked per instrument).
-REASON_TYPES = ["Diagnosis", "Calibration", "Servicing", "Repairs", "Part replacement"]
+REASON_TYPES = ["Diagnosis", "Calibration", "Servicing", "Repairs", "Part replacement",
+                "Complete assessment"]
 
 # Job card (Repairs Service Form) checklists, as on the printed form.
 ACCESSORIES = ["Plumb bob", "Sunshade", "Rain cover", "Carry case", "Charger", "Compass",
@@ -116,7 +117,7 @@ PAGE_REGISTRY = {
     "my_account":      {"file": "pages/8_My_Account.py",       "title": "My Account",       "icon": None},
     "forgot_pin":      {"file": "pages/9_Forgot_PIN.py",       "title": "Forgot PIN",       "icon": None},
     "messages":        {"file": "pages/11_Messages.py",        "title": "Messages",         "icon": None},
-    "documents":       {"file": "pages/12_Documents.py",       "title": "Job cards & waybills", "icon": None},
+    "documents":       {"file": "pages/12_Documents.py",       "title": "Archive", "icon": None},
     # "track":         {"file": "pages/7_Track_Instrument.py", "title": "Track Instrument", "icon": None},
 }
 

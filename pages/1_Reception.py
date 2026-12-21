@@ -175,7 +175,7 @@ active_section = render_tile_grid(
         {
             "key": "archive",
             "label": "Archive",
-            "description": "Find, reopen and reprint job cards and waybills.",
+            "description": "Find and reprint job cards, waybills and repair estimates.",
         },
         *messaging_tiles,
     ],

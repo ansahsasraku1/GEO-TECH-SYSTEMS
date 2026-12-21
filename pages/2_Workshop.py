@@ -1,7 +1,9 @@
+import pandas as pd
 import streamlit as st
 
 import config
 from reminders import render_due_overview, render_set_next_due
+import docs_ui
 from utils import auth, documents, storage, ui
 from estimate import render_estimate_history, render_estimate_page
 
@@ -150,6 +152,77 @@ def job_card(job: dict, cust_map: dict, inst_map: dict) -> None:
             work_done_form(jid, status)
 
 
+def _open_cards():
+    """Job cards that still have instruments waiting at Reception for the Workshop."""
+    cards = storage.read_table("job_cards")
+    jobs = storage.read_table("jobs")
+    if cards.empty or jobs.empty:
+        return cards.iloc[0:0] if not cards.empty else cards, jobs
+    waiting = jobs[(jobs["card_id"] != "") & (jobs["status"] == config.STATUS_AWAITING)]
+    open_ids = set(waiting["card_id"])
+    return cards[cards["card_id"].isin(open_ids)].sort_values("created_at", ascending=False), jobs
+
+
+@st.fragment(run_every=REFRESH_SECONDS)
+def new_cards_panel():
+    """New job cards from Reception, with their instruments, to read, print and collect."""
+    try:
+        cards, jobs = _open_cards()
+    except storage.StorageError as e:
+        st.error(str(e))
+        return
+    ui.show_flash()
+    seen = st.session_state.setdefault("ws_seen_cards", None)
+    ids = set(cards["card_id"]) if not cards.empty else set()
+    if seen is not None:
+        for _, c in cards[cards["card_id"].isin(ids - seen)].iterrows():
+            st.toast(f"New job card No. {documents.card_number(c['card_no'])} from Reception — "
+                     f"{c['customer_name']}", icon="📋", duration="long")
+    st.session_state["ws_seen_cards"] = ids
+
+    st.caption(f"Job cards with instruments waiting at Reception · refreshes every {REFRESH_SECONDS} seconds")
+    if cards.empty:
+        st.info("No new job cards. When Reception saves one it appears here.")
+        return
+    for _, c in cards.iterrows():
+        card = c.to_dict()
+        items = documents.card_jobs(card["card_id"])
+        waiting = [j for j in items if j["status"] == config.STATUS_AWAITING]
+        with st.container(border=True, key=f"newcard_{card['card_id']}"):
+            a, b = st.columns([3, 1.3], vertical_alignment="top")
+            with a:
+                st.markdown(f"#### Job card No. {documents.card_number(card['card_no'])}")
+                who = " · ".join(x for x in (card["customer_name"], card.get("phone", ""),
+                                             card.get("contact_person", "")) if x)
+                st.write(who)
+                st.caption(f"{card['date']} · prepared by {card.get('prepared_by') or card.get('created_by')}"
+                           + (f" · order {card['order_no']}" if card.get("order_no") else ""))
+            with b:
+                if st.button(f"Collect {len(waiting)} instrument" + ("s" if len(waiting) != 1 else ""),
+                             key=f"collect_card_{card['card_id']}", type="primary", width="stretch",
+                             help="Moves every waiting instrument on this card into the workshop queue."):
+                    done, problems = 0, []
+                    for j in waiting:
+                        try:
+                            ok, msg = change_status(j["job_id"], config.STATUS_AWAITING, config.STATUS_QUEUE)
+                        except storage.StorageError as e:
+                            ok, msg = False, str(e)
+                        done += ok
+                        if not ok:
+                            problems.append(msg)
+                    ui.flash(f"Collected {done} instrument(s) from job card "
+                             f"{documents.card_number(card['card_no'])}." + (" " + " ".join(problems) if problems else ""),
+                             "success" if not problems else "warning")
+                    st.rerun(scope="fragment")
+            st.dataframe(pd.DataFrame([{
+                "Job": j["job_id"], "Instrument": documents.instrument_label(j), "Serial": j["serial_number"],
+                "Work requested": j["reason_type"], "Fault": documents.faults_text(j),
+                "Accessories": documents.accessories_text(j), "Status": j["status"],
+            } for j in items]), hide_index=True, width="stretch")
+            with st.expander("Print this job card"):
+                docs_ui.print_panel("card", card, user, f"ws_{card['card_id']}")
+
+
 @st.fragment(run_every=REFRESH_SECONDS)
 def board():
     try:
@@ -256,9 +329,17 @@ if user["role"] == config.ROLE_NATIONAL_SERVICE:
         render_due_overview()
 else:
     st.title("Workshop")
-    board_tab, estimate_tab, services_tab = st.tabs(
-        ["Workshop board", "Repair estimate", "Upcoming services"]
+    try:
+        _n_new = len(_open_cards()[0])
+    except storage.StorageError:
+        _n_new = 0
+    cards_tab, board_tab, estimate_tab, services_tab = st.tabs(
+        [f"New job cards ({_n_new})" if _n_new else "New job cards",
+         "Workshop board", "Repair estimate", "Upcoming services"]
     )
+
+    with cards_tab:
+        new_cards_panel()
 
     with board_tab:
         board()
