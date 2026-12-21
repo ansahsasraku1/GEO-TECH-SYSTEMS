@@ -87,7 +87,7 @@ def _claim(kind: str, stage: str, job_id: str = "", card_id: str = "", **extra) 
 
 
 def _deliver(slot: dict, customer: dict, sms_text: str, subject: str, email_body: str,
-             log_serial: str = "", log_item: str = "") -> bool:
+             log_serial: str = "", log_item: str = "", sent_by: str = "") -> bool:
     """Send by SMS and email (whatever the customer has). Returns True if anything went."""
     import reminders
     from mailer import send_company_email
@@ -110,7 +110,7 @@ def _deliver(slot: dict, customer: dict, sms_text: str, subject: str, email_body
                 "customer": customer.get("name", ""), "company": customer.get("company", ""),
                 "instrument": log_item, "recipient": phone if ch == "sms" else email,
                 "message": sms_text if ch == "sms" else email_body,
-                "sent_by": SYSTEM_USER["full_name"], "status": "sent" if ok else "failed",
+                "sent_by": sent_by or SYSTEM_USER["full_name"], "status": "sent" if ok else "failed",
             }, reminders.LOG_COLUMNS)
         except storage.StorageError:
             pass
@@ -324,6 +324,139 @@ def maybe_run_in_background() -> None:
         except Exception:
             pass            # never break the app because of a reminder
     _run(_go)
+
+
+# ---------- 4. collection follow-up (Reception) ----------
+REMIND_AFTER_HOURS = 48         # wait this long after the last message before reminding again
+MAX_COLLECTION_REMINDERS = 2    # after this, Reception should call the customer
+
+
+def _ts(value):
+    try:
+        return datetime.strptime(str(value)[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def collection_status(job: dict, log: pd.DataFrame | None = None, now: datetime | None = None) -> dict:
+    """What has the customer been told about collecting this instrument, and what can Reception do."""
+    now = now or storage.now().replace(tzinfo=None)
+    log = storage.read_table("auto_messages") if log is None else log
+    mine = log[log["job_id"] == job["job_id"]] if not log.empty else log
+    events = []                                   # (when, label, ok)
+    auto_failed = ""
+    for r in mine.sort_values("created_at").to_dict("records") if not mine.empty else []:
+        when = _ts(r["created_at"])
+        if r["kind"] == "work_done":
+            if r["status"] == "sent":
+                who = "automatically" if not r["stage"] else "by Reception"
+                events.append((when, f"Told {who} ({_channels(r)})", True))
+            elif r["status"] in ("failed", "no contact"):
+                auto_failed = r["detail"] or r["status"]
+        elif r["kind"] == "collect_reminder" and r["status"] == "sent":
+            events.append((when, f"Reminded ({_channels(r)})", True))
+        elif r["kind"] == "collect_call":
+            events.append((when, f"Called by {r['detail'] or 'Reception'}", True))
+    if not events and job.get("email_sent_at"):        # told before automatic messages existed
+        events.append((_ts(job["email_sent_at"]), "Told by Reception", True))
+    contacts = [e for e in events if e[0]]
+    last = max(contacts, key=lambda e: e[0]) if contacts else None
+    reminders = int(((mine["kind"] == "collect_reminder") & (mine["status"] == "sent")).sum()) if not mine.empty else 0
+    calls = int((mine["kind"] == "collect_call").sum()) if not mine.empty else 0
+    told = bool(contacts)
+    next_at = last[0] + pd.Timedelta(hours=REMIND_AFTER_HOURS) if last else None
+    finished = _ts(job.get("finished_at"))
+    return {
+        "told": told,
+        "last_at": last[0] if last else None,
+        "last_label": last[1] if last else "",
+        "messages": len([e for e in events if not e[1].startswith("Called")]),
+        "reminders": reminders,
+        "calls": calls,
+        "auto_failed": auto_failed if not told else "",
+        "next_reminder_at": next_at,
+        "can_remind": told and reminders < MAX_COLLECTION_REMINDERS and next_at is not None and now >= next_at,
+        "must_call": told and reminders >= MAX_COLLECTION_REMINDERS,
+        "waiting_days": (now.date() - finished.date()).days if finished else None,
+    }
+
+
+def _channels(row) -> str:
+    parts = [c.split(":")[0].replace("sms", "SMS").replace("email", "email")
+             for c in str(row.get("channels", "")).split(", ") if c.endswith(":ok")]
+    return " and ".join(parts) or "message"
+
+
+def tell_ready(job_id: str, user: dict) -> tuple[bool, str]:
+    """Reception sends the 'work done' message when the automatic one did not reach the customer."""
+    log = storage.read_table("auto_messages")
+    tries = 0 if log.empty else int(((log["kind"] == "work_done") & (log["job_id"] == job_id)).sum())
+    return _collection_message(job_id, user, "work_done", f"manual{tries}")
+
+
+def send_collection_reminder(job_id: str, user: dict) -> tuple[bool, str]:
+    jobs = storage.read_table("jobs")
+    row = jobs[jobs["job_id"] == job_id]
+    if row.empty:
+        return False, "Job not found."
+    st_ = collection_status(row.iloc[0].to_dict())
+    if not st_["can_remind"]:
+        if st_["must_call"]:
+            return False, "This customer has had the maximum reminders. Please call them."
+        return False, "It is too soon to remind this customer again."
+    return _collection_message(job_id, user, "collect_reminder", str(st_["reminders"] + 1))
+
+
+def _collection_message(job_id: str, user: dict, kind: str, stage: str) -> tuple[bool, str]:
+    jobs = storage.read_table("jobs")
+    row = jobs[jobs["job_id"] == job_id]
+    if row.empty:
+        return False, "Job not found."
+    job = row.iloc[0].to_dict()
+    with activity.acting_as(user):
+        slot = _claim(kind, stage, job_id=job_id, customer_id=job["customer_id"],
+                      serial_number=job["serial_number"])
+        if not slot:
+            return False, "That message was already sent."
+        cust, inst = _customer(job["customer_id"]), _instrument(job["instrument_id"])
+        company, tel = _company()
+        item = documents.instrument_label(inst)
+        since = _ts(job.get("finished_at"))
+        since_txt = f" since {since:%d %b}" if since else ""
+        name = _first_name(cust.get("name"))
+        if kind == "collect_reminder":
+            core = (f"This is a reminder that your {item} (S/N {job['serial_number']}) has been ready "
+                    f"for collection{since_txt} at {company}. We look forward to seeing you.")
+            subject = f"Reminder: your {item} is ready for collection"
+        else:
+            core = (f"The work on your {item} (S/N {job['serial_number']}) is done and it is "
+                    f"ready for collection at {company}.")
+            subject = f"Your {item} is ready for collection"
+        sms = f"Dear {name}, {core[0].lower() + core[1:]} Tel {tel}."
+        body = (f"Dear {name},\n\n{core}\n\n"
+                f"Kind regards,\n{user.get('full_name') or 'Reception'}\nReception\n{company}\nTel: {tel}\n")
+        ok = _deliver(slot, cust, sms, subject, body, log_serial=job["serial_number"], log_item=item,
+                      sent_by=user.get("full_name", ""))
+        if ok:
+            storage.update_row("jobs", job_id, {"email_sent_at": storage.now_str()})
+            return True, "Customer reminded." if kind == "collect_reminder" else "Customer told."
+        log = storage.read_table("auto_messages")
+        detail = log[log["am_id"] == slot["am_id"]]["detail"]
+        return False, (detail.iloc[0] if not detail.empty else "") or "The message could not be sent."
+
+
+def mark_called(job_id: str, user: dict) -> None:
+    jobs = storage.read_table("jobs")
+    row = jobs[jobs["job_id"] == job_id]
+    with activity.acting_as(user):
+        storage.append_row("auto_messages", {
+            "kind": "collect_call", "stage": storage.now_str(), "job_id": job_id,
+            "customer_id": row.iloc[0]["customer_id"] if not row.empty else "",
+            "serial_number": row.iloc[0]["serial_number"] if not row.empty else "",
+            "status": "called", "detail": user.get("full_name") or user.get("username", ""),
+        })
+        if not row.empty and not row.iloc[0]["email_sent_at"]:
+            storage.update_row("jobs", job_id, {"email_sent_at": storage.now_str()})
 
 
 def history(customer_id: str = "", job_id: str = "") -> pd.DataFrame:

@@ -7,7 +7,7 @@ import config
 from reminders import (log_send, normalize_gh_phone, render_due_overview,
                        render_due_reminders_page, render_send_sms_page, send_sms)
 from mailer import render_compose_email_page, send_company_email
-from utils import auth, documents, storage
+from utils import auth, documents, notify, storage
 from ui_components import render_tile_grid
 import docs_ui
 
@@ -432,9 +432,10 @@ def _mark_notified(job_id: str) -> None:
 
 if active_section == "ready" and may_message:
     st.subheader("Ready for collection")
-    st.caption("Instruments the Workshop has finished. The customer is told automatically when the "
-               "work is done; you can text or email them again here. Press Handed over when the "
-               "customer collects the instrument (a waybill made from the job card does this too).")
+    st.caption("Instruments the Workshop has finished. The customer is told automatically when the work "
+               f"is done. If they do not come, you can remind them {notify.REMIND_AFTER_HOURS} hours after the "
+               f"last message (up to {notify.MAX_COLLECTION_REMINDERS} reminders), then please call. "
+               "Press Handed over when they collect it — a waybill made from the job card does this too.")
     cust_map = customers.set_index("customer_id").to_dict("index")
     inst_map = instruments.set_index("instrument_id").to_dict("index")
     if ready_jobs.empty:
@@ -451,51 +452,73 @@ if active_section == "ready" and may_message:
                     documents.mark_collected(jid, user)
                 flash(f"{len(old)} older job(s) marked as handed over.")
                 st.rerun()
-    for job in ready_jobs.sort_values("finished_at", ascending=False).to_dict("records"):
+    auto_log = storage.read_table("auto_messages")
+
+    def _when(dt) -> str:
+        return dt.strftime("%a %d %b, %I:%M %p").replace(" 0", " ") if dt else ""
+
+    # Longest waiting first, so Reception follows those up first.
+    for job in ready_jobs.sort_values("finished_at").to_dict("records"):
         cust = cust_map.get(job["customer_id"], {})
         inst = inst_map.get(job["instrument_id"], {})
         item = documents.instrument_label(inst)
-        message = _ready_message(cust, inst, job)
-        phone = normalize_gh_phone(cust.get("phone", ""))
-        email = (cust.get("email") or "").strip()
-        log_row = {"serial_number": job["serial_number"], "_customer": cust.get("name", ""),
-                   "_company": cust.get("company", ""), "_instrument": item}
+        info = notify.collection_status(job, auto_log)
         with st.container(border=True, key=f"ready_{job['job_id']}"):
             left, right = st.columns([3, 2.4], vertical_alignment="center")
             with left:
-                st.markdown(f"**{job['job_id']} · {item} · S/N {job['serial_number']}**")
+                waiting = info["waiting_days"]
+                wait_txt = ("Finished today" if waiting == 0 else "Finished yesterday" if waiting == 1 else
+                            f"Waiting {waiting} day{'s' if waiting != 1 else ''}" if waiting is not None else "")
+                st.markdown(f"**{job['job_id']} · {item} · S/N {job['serial_number']}**"
+                            + (f" &nbsp; :orange-badge[{wait_txt}]" if waiting and waiting >= 2
+                               else f" &nbsp; :gray-badge[{wait_txt}]" if wait_txt else ""))
                 st.write(" · ".join(x for x in (cust.get("name", ""), cust.get("phone", ""),
-                                                 email, cust.get("company", "")) if x))
-                told = (f"Customer told {job['email_sent_at'][:16]}" if job["email_sent_at"]
-                        else "Customer not told yet")
-                due = f" · next service {job['next_service_date']}" if job.get("next_service_date") else ""
+                                                 (cust.get("email") or "").strip(), cust.get("company", "")) if x))
+                if info["told"]:
+                    count = info["messages"]
+                    st.markdown(f":green-badge[:material/mark_chat_read: {info['last_label']} · "
+                                f"{_when(info['last_at'])}]"
+                                + (f" &nbsp; :blue-badge[{count} messages so far]" if count > 1 else "")
+                                + (f" &nbsp; :violet-badge[Called {info['calls']}×]" if info["calls"] else ""))
+                    if info["must_call"]:
+                        st.markdown(":red[**Please call the customer** — they have had "
+                                    f"{notify.MAX_COLLECTION_REMINDERS} reminders already.]")
+                    elif not info["can_remind"] and info["next_reminder_at"]:
+                        st.caption(f"You can remind again from {_when(info['next_reminder_at'])}.")
+                else:
+                    reason = f" ({info['auto_failed']})" if info["auto_failed"] else ""
+                    st.markdown(f":red-badge[:material/error: Customer not told yet]")
+                    if reason:
+                        st.caption(f"The automatic message did not go out{reason}.")
                 st.caption(f"Finished {job['finished_at'] or '—'} by {job['finished_by'] or 'workshop'}"
-                           f" · {told}{due}")
+                           + (f" · next service {job['next_service_date']}" if job.get("next_service_date") else ""))
             with right:
                 b1, b2, b3 = st.columns(3)
-                if b1.button("Text", key=f"ready_sms_{job['job_id']}",
-                             icon=":material/sms:", disabled=not phone, width="stretch",
-                             help=message if phone else "No valid mobile number on file."):
-                    ok, result = send_sms(phone, message)
-                    log_send("sms", log_row, phone, message, user["full_name"], "sent" if ok else "failed")
+                has_contact = bool(normalize_gh_phone(cust.get("phone", "")) or (cust.get("email") or "").strip())
+                if not info["told"]:
+                    clicked = b1.button("Tell customer", key=f"ready_tell_{job['job_id']}", type="primary",
+                                        icon=":material/sms:", width="stretch", disabled=not has_contact,
+                                        help="Sends the 'work done, ready for collection' text and email."
+                                        if has_contact else "No mobile number or email on file — call them.")
+                    action = notify.tell_ready
+                else:
+                    tip = ("Sends a reminder text and email." if info["can_remind"] else
+                           "Maximum reminders sent — please call." if info["must_call"] else
+                           f"Available from {_when(info['next_reminder_at'])}.")
+                    clicked = b1.button("Remind", key=f"ready_remind_{job['job_id']}", icon=":material/notifications:",
+                                        width="stretch", disabled=not (info["can_remind"] and has_contact), help=tip)
+                    action = notify.send_collection_reminder
+                if clicked:
+                    ok, result = action(job["job_id"], user)
                     if ok:
-                        _mark_notified(job["job_id"])
-                        flash(f"{job['job_id']}: customer told by text.")
+                        flash(f"{job['job_id']}: {result}")
                         st.rerun()
                     st.error(result)
-                if b2.button("Email", key=f"ready_email_{job['job_id']}", icon=":material/mail:",
-                             disabled=not email, width="stretch",
-                             help=None if email else "No email address on file."):
-                    ok, result = send_company_email(
-                        email, f"Your {item} is ready for collection",
-                        message, sender_name=user["full_name"], sender_role="Reception",
-                    )
-                    log_send("email", log_row, email, message, user["full_name"], "sent" if ok else "failed")
-                    if ok:
-                        _mark_notified(job["job_id"])
-                        flash(f"{job['job_id']}: customer told by email.")
-                        st.rerun()
-                    st.error(result)
+                if b2.button("Mark called", key=f"ready_call_{job['job_id']}", icon=":material/call:",
+                             width="stretch", help="Record that you phoned the customer."):
+                    notify.mark_called(job["job_id"], user)
+                    flash(f"{job['job_id']}: call recorded.")
+                    st.rerun()
                 if b3.button("Handed over", key=f"ready_done_{job['job_id']}", type="primary",
                              icon=":material/handshake:", width="stretch",
                              help="The customer has collected the instrument."):

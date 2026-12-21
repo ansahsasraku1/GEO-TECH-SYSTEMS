@@ -97,6 +97,53 @@ class NotifyTests(unittest.TestCase):
                                     "logged_at": "2026-03-10 09:00:00"})
         self.assertEqual([j["job_id"] for j, *_ in notify.reminders_to_send(date(2026, 3, 18))], [])
 
+    def test_collection_reminders_wait_48h_and_stop_after_two(self):
+        from datetime import datetime, timedelta
+        card = self._card()
+        job_id = documents.card_jobs(card["card_id"])[0]["job_id"]
+        self._finish(job_id, finished=storage.now_str())
+        notify.work_done(job_id)                                  # automatic "work done"
+        job = storage.read_table("jobs").set_index("job_id").loc[job_id].to_dict() | {"job_id": job_id}
+        info = notify.collection_status(job)
+        self.assertTrue(info["told"])
+        self.assertIn("automatically", info["last_label"])
+        self.assertFalse(info["can_remind"])                      # too soon
+        ok, msg = notify.send_collection_reminder(job_id, self.user)
+        self.assertFalse(ok)
+
+        def age_log(hours):                                       # pretend messages are older
+            log = storage.read_table("auto_messages")
+            for r in log.to_dict("records"):
+                t = datetime.strptime(r["created_at"], "%Y-%m-%d %H:%M:%S") - timedelta(hours=hours)
+                storage.update_row("auto_messages", r["am_id"], {"created_at": t.strftime("%Y-%m-%d %H:%M:%S")})
+
+        age_log(49)
+        self.assertEqual(notify.send_collection_reminder(job_id, self.user)[0], True)
+        self.assertIn("reminder", self.sms[-1][1])
+        self.assertFalse(notify.send_collection_reminder(job_id, self.user)[0])   # 48 h again
+        age_log(49)
+        self.assertTrue(notify.send_collection_reminder(job_id, self.user)[0])
+        age_log(49)
+        info = notify.collection_status(job)
+        self.assertTrue(info["must_call"])
+        self.assertFalse(notify.send_collection_reminder(job_id, self.user)[0])
+        self.assertEqual(info["messages"], 3)
+        notify.mark_called(job_id, self.user)
+        self.assertEqual(notify.collection_status(job)["calls"], 1)
+
+    def test_tell_ready_when_automatic_message_failed(self):
+        card = self._card()
+        job_id = documents.card_jobs(card["card_id"])[0]["job_id"]
+        self._finish(job_id, finished=storage.now_str())
+        with patch("reminders.send_sms", return_value=(False, "SMS is not configured")):
+            notify.work_done(job_id)
+        job = storage.read_table("jobs").set_index("job_id").loc[job_id].to_dict() | {"job_id": job_id}
+        info = notify.collection_status(job)
+        self.assertFalse(info["told"])
+        self.assertIn("not configured", info["auto_failed"])
+        self.assertTrue(notify.tell_ready(job_id, self.user)[0])
+        self.assertTrue(notify.collection_status(job)["told"])
+
 
 if __name__ == "__main__":
     unittest.main()
