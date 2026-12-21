@@ -31,7 +31,7 @@ def attendance_today(users: pd.DataFrame, att: pd.DataFrame, include_admin: bool
     closing = work_settings.end_time().strftime("%H:%M:%S")
     people = users[users["active"].str.lower() == "yes"]
     if not include_admin:
-        people = people[people["role"] != config.ROLE_ADMIN]
+        people = people[~people["role"].isin([config.ROLE_ADMIN, config.ROLE_SUPER_ADMIN])]
     today = att[att["date"] == storage.today_str()]
     today = today[today.apply(attendance.is_regular, axis=1)] if not today.empty else today
     today_rows = today.set_index("user_id").to_dict("index")

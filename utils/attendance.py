@@ -638,7 +638,7 @@ def team_report(start: date, end: date, departments=None, include_admin: bool = 
     users = storage.read_table("users")
     users = users[users["active"].str.lower() == "yes"]
     if not include_admin:
-        users = users[users["role"] != config.ROLE_ADMIN]
+        users = users[~users["role"].isin([config.ROLE_ADMIN, config.ROLE_SUPER_ADMIN])]
     if departments:
         users = users[users["department"].replace("", config.DEPARTMENT_UNASSIGNED).isin(departments)]
     att = storage.read_table("attendance")

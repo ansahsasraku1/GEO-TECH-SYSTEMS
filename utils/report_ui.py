@@ -28,7 +28,7 @@ def render_pdf_panel(key: str, title: str, build, *, file_stem: str, signature: 
     """
     user = printed_by()
     if allow_save_default is None:
-        allow_save_default = user.get("role") == config.ROLE_ADMIN
+        allow_save_default = user.get("role") in (config.ROLE_ADMIN, config.ROLE_SUPER_ADMIN)
     defaults = work_settings.branding()
 
     with st.container(border=True, key=f"pdfpanel_{key}"):

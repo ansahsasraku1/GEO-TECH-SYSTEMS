@@ -255,7 +255,7 @@ def render_global_reminder_status(user) -> None:
             st.caption("Showing the 100 most recent entries. The download includes the full history.")
 
     roles_with_actions = {
-        config.ROLE_RECEPTIONIST, config.ROLE_MANAGER, config.ROLE_ADMIN,
+        config.ROLE_RECEPTIONIST, config.ROLE_MANAGER, config.ROLE_ADMIN, config.ROLE_SUPER_ADMIN,
     }
     if user.get("role") not in roles_with_actions:
         return
@@ -323,7 +323,8 @@ def render_global_reminder_status(user) -> None:
             else:
                 st.info("There is no expected visit date saved for this instrument.")
 
-    if user.get("role") in {config.ROLE_RECEPTIONIST, config.ROLE_MANAGER, config.ROLE_ADMIN}:
+    if user.get("role") in {config.ROLE_RECEPTIONIST, config.ROLE_MANAGER, config.ROLE_ADMIN,
+                            config.ROLE_SUPER_ADMIN}:
         export = status[[
             "Company", "Customer", "Instrument", "Notified / attempted", "Channel",
             "Status", "Recipient", "Sent by", "Expected visit", "Message",

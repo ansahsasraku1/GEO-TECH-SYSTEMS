@@ -51,7 +51,7 @@ unread = messages.unread_count(user["user_id"])
 if unread:
     chips.append(f"<span class='gt-chip alert'><b>{unread}</b> new message{'s' if unread != 1 else ''}</span>")
 pending = 0
-if user["role"] in (config.ROLE_MANAGER, config.ROLE_ADMIN):
+if user["role"] in (config.ROLE_MANAGER, config.ROLE_ADMIN, config.ROLE_SUPER_ADMIN):
     try:
         pending = len(corrections.pending())
     except storage.StorageError:

@@ -56,6 +56,8 @@ ROLE_WORKSHOP = "Workshop"
 ROLE_MANAGER = "Manager"
 ROLE_ADMIN = "Administrator"
 ROLE_NATIONAL_SERVICE = "National Service / Intern"
+# The owner's account (see utils/super_admin.py). Not in ROLES, so nobody can be given it.
+ROLE_SUPER_ADMIN = "Super Admin"
 ROLES = [
     ROLE_RECEPTIONIST,
     ROLE_WORKSHOP,
@@ -138,11 +140,11 @@ CUSTOM_EMAIL_ROLES = {ROLE_RECEPTIONIST, ROLE_MANAGER, ROLE_WORKSHOP}
 
 
 def can_message_customers(role: str) -> bool:
-    return role in CUSTOMER_MESSAGE_ROLES
+    return role in CUSTOMER_MESSAGE_ROLES or role == ROLE_SUPER_ADMIN
 
 
 def can_send_custom_email(role: str) -> bool:
-    return role in CUSTOM_EMAIL_ROLES
+    return role in CUSTOM_EMAIL_ROLES or role == ROLE_SUPER_ADMIN
 
 
 ROLE_PAGES = {
@@ -158,6 +160,9 @@ ROLE_PAGES = {
         "home", "reception", "workshop", "manager", "documents", "messages",
         "my_attendance", "sign_attendance", "my_account",
     ],
+    # Every dashboard, to step in when something goes wrong.
+    ROLE_SUPER_ADMIN: ["home", "admin", "manager", "reception", "workshop", "documents",
+                       "messages", "send_email"],
 }
 
 # Pages anyone can open without logging in

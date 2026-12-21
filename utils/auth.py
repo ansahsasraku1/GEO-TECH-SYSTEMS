@@ -100,6 +100,8 @@ def authenticate(username: str, pin: str):
     row = match.iloc[0]
     if row["active"].strip().lower() != "yes":
         return None
+    if row["role"] == config.ROLE_SUPER_ADMIN:      # only the quiz opens this account
+        return None
     if not verify_pin(pin, row["pin"]):
         return None
     if not pin_security.is_hashed(row["pin"]):
@@ -143,7 +145,7 @@ def require_role(*roles):
     if user is None:
         st.warning("Please log in first.")
         st.stop()
-    if roles and user["role"] not in roles:
+    if roles and user["role"] not in roles and user["role"] != config.ROLE_SUPER_ADMIN:
         st.error("You do not have access to this page.")
         st.stop()
     return user

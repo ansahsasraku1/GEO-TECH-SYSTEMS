@@ -41,9 +41,57 @@ def _show_login_dialog():
     _login_form("dialog", show_cancel=True)
 
 
+def _super_admin_quiz(where: str) -> None:
+    """Private questions that open the owner's super admin account."""
+    from utils import super_admin
+    until = super_admin.locked_until()
+    st.markdown("**Super admin check**")
+    if until:
+        st.error(f"Too many wrong attempts. Try again after {until:%I:%M %p}.")
+        if st.button("Back", key=f"sa_back_{where}", width="stretch"):
+            st.session_state.pop("sa_quiz", None)
+            st.rerun(scope="app")
+        return
+    qs = super_admin.questions()
+    st.caption(f"Answer the questions below. {super_admin.PASS_MARK} correct answers out of {len(qs)} "
+               "open the account. Capital letters and punctuation do not matter.")
+    with st.form(f"sa_quiz_{where}", border=False, clear_on_submit=True):
+        answers = [st.text_input(q["question"], type="password", key=f"sa_a{i}_{where}")
+                   for i, q in enumerate(qs)]
+        c1, c2 = st.columns(2)
+        go = c1.form_submit_button("Enter", type="primary", width="stretch", icon=":material/shield_person:")
+        back = c2.form_submit_button("Cancel", width="stretch")
+    if back:
+        st.session_state.pop("sa_quiz", None)
+        st.rerun(scope="app")
+    if go:
+        name = st.session_state.get("sa_quiz", "")
+        passed, _ = super_admin.check_quiz(answers)
+        visitor = {"user_id": "", "username": name[:40], "full_name": "Super admin check", "role": ""}
+        if not passed:
+            activity.record("Login", "Failed super admin check",
+                            f"Wrong answers for '{name[:40]}'.", actor=visitor)
+            st.error("Those answers are not right.")
+            return
+        try:
+            user = super_admin.ensure_account()
+        except storage.StorageError as e:
+            st.error(str(e))
+            return
+        st.session_state[auth.SESSION_KEY] = user
+        st.session_state.pop("sa_quiz", None)
+        st.session_state["open_login_dialog"] = False
+        activity.record("Login", "Logged in", f"{user['username']} entered super admin mode "
+                        f"({geolocation.device_type()}).", actor=user)
+        st.rerun(scope="app")
+
+
 def _login_form(where: str, show_cancel: bool = False):
     """Username + PIN form with the automatic attendance check (used on the landing
     page and in the Staff Login dialog)."""
+    if st.session_state.get("sa_quiz"):
+        _super_admin_quiz(where)
+        return
     location = None
     location_error = ""
     if config.OFFICE_LATITUDE is not None and config.OFFICE_LONGITUDE is not None:
@@ -82,6 +130,13 @@ def _login_form(where: str, show_cancel: bool = False):
     if cancel:
         st.session_state["open_login_dialog"] = False
         st.rerun(scope="app")
+    if submitted and not (pin or "").strip():
+        from utils import super_admin
+        if super_admin.is_super_username(username):
+            st.session_state["sa_quiz"] = (username or "").strip().lower()
+            st.rerun(scope="app")
+        st.error("Enter your PIN.")
+        return
     if submitted:
         try:
             user = auth.login(username, pin)

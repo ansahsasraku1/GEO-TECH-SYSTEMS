@@ -14,7 +14,7 @@ import config
 from utils import activity, attendance, storage, work_settings
 
 PENDING, APPROVED, REJECTED, CANCELLED = "Pending", "Approved", "Rejected", "Cancelled"
-APPROVER_ROLES = {config.ROLE_MANAGER}
+APPROVER_ROLES = {config.ROLE_MANAGER, config.ROLE_SUPER_ADMIN}
 
 
 def _clean_time(value) -> str:
@@ -159,7 +159,7 @@ def reject(corr_id: str, reviewer: dict, note: str = "") -> None:
 
 def cancel(corr_id: str, by: dict) -> None:
     corr = _get(corr_id)
-    if by.get("user_id") != corr.get("requested_by_id") and by.get("role") != config.ROLE_ADMIN:
+    if by.get("user_id") != corr.get("requested_by_id") and by.get("role") not in (config.ROLE_ADMIN, config.ROLE_SUPER_ADMIN):
         raise ValueError("Only the requester or an administrator can cancel this correction.")
     with activity.acting_as(by):
         storage.update_row("attendance_corrections", corr_id, {

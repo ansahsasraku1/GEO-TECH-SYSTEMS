@@ -9,7 +9,7 @@ from openpyxl.utils import get_column_letter
 import admin_panels
 import config
 from reminders import normalize_gh_phone
-from utils import activity, auth, storage, ui
+from utils import super_admin, activity, auth, storage, ui
 
 me = auth.require_role(config.ROLE_ADMIN)
 
@@ -198,103 +198,109 @@ with tab_users:
             key="adm_edit_user",
         )
         row = users.loc[row_index]
-        uid = row["user_id"]
-        account_username = row["username"]
-        is_me = uid == me["user_id"] and account_username == me["username"]
-        e = counter("n_edit_user")
+        if super_admin.is_protected(row):
+            with st.container(border=True):
+                st.markdown(f"**{row['full_name']}** ({row['username']}) · {row['role']}")
+                st.caption("This is the owner's super admin account. It can be seen here but not "
+                           "changed by anyone in the app. It opens with a private quiz, never a PIN.")
+        else:
+            uid = row["user_id"]
+            account_username = row["username"]
+            is_me = uid == me["user_id"] and account_username == me["username"]
+            e = counter("n_edit_user")
 
-        with st.form(f"edit_user_{uid}_{e}"):
-            name = st.text_input("Full name", value=row["full_name"], key=f"eu_name_{uid}_{e}")
-            uname = st.text_input("Username", value=row["username"], key=f"eu_user_{uid}_{e}")
-            role_index = config.ROLES.index(row["role"]) if row["role"] in config.ROLES else 0
-            new_role = st.selectbox("Role", config.ROLES, index=role_index, key=f"eu_role_{uid}_{e}")
-            department_options = [
-                config.DEPARTMENT_UNASSIGNED,
-                *config.DEPARTMENTS,
-            ]
-            saved_department = row["department"] or config.DEPARTMENT_UNASSIGNED
-            department_index = (
-                department_options.index(saved_department)
-                if saved_department in department_options else 0
-            )
-            new_department = st.selectbox(
-                "Department",
-                department_options,
-                index=department_index,
-                key=f"eu_department_{uid}_{e}",
-            )
-            new_phone = st.text_input(
-                "Registered phone number (Ghana)",
-                value=row["phone"],
-                placeholder="024 123 4567",
-                key=f"eu_phone_{uid}_{e}",
-            )
-            new_pin = st.text_input(
-                "New PIN (leave blank to keep the current PIN)",
-                max_chars=config.PIN_MAX_LENGTH, key=f"eu_pin_{uid}_{e}",
-            )
-            is_active = st.checkbox(
-                "Account active", value=row["active"].lower() == "yes", key=f"eu_active_{uid}_{e}"
-            )
-            save = st.form_submit_button("Save changes", type="primary", icon=":material/save:")
-        if is_me:
-            st.caption("This is your own account: you cannot deactivate it or remove your Administrator role.")
-
-        if save:
-            name = name.strip()
-            uname = uname.strip().lower()
-            raw_phone = new_phone.strip()
-            normalized_phone = normalize_gh_phone(raw_phone) if raw_phone else ""
-            new_pin = new_pin.strip()
-            errors = []
-            if not name:
-                errors.append("Full name is required.")
-            if not USERNAME_RE.match(uname):
-                errors.append("Username must be 3 to 30 characters: letters, numbers, . _ -")
-            else:
-                clash = users[(users["username"].str.lower() == uname) & (users["user_id"] != uid)]
-                if not clash.empty:
-                    errors.append(f"The username '{uname}' is already taken.")
-            if new_pin and not auth.validate_pin_format(new_pin):
-                errors.append(
-                    f"PIN must be {config.PIN_MIN_LENGTH} to {config.PIN_MAX_LENGTH} digits (numbers only)."
+            with st.form(f"edit_user_{uid}_{e}"):
+                name = st.text_input("Full name", value=row["full_name"], key=f"eu_name_{uid}_{e}")
+                uname = st.text_input("Username", value=row["username"], key=f"eu_user_{uid}_{e}")
+                role_index = config.ROLES.index(row["role"]) if row["role"] in config.ROLES else 0
+                new_role = st.selectbox("Role", config.ROLES, index=role_index, key=f"eu_role_{uid}_{e}")
+                department_options = [
+                    config.DEPARTMENT_UNASSIGNED,
+                    *config.DEPARTMENTS,
+                ]
+                saved_department = row["department"] or config.DEPARTMENT_UNASSIGNED
+                department_index = (
+                    department_options.index(saved_department)
+                    if saved_department in department_options else 0
                 )
-            if raw_phone and not normalized_phone:
-                errors.append("Enter a valid Ghanaian phone number.")
-            if is_me and (new_role != config.ROLE_ADMIN or not is_active):
-                errors.append("You cannot deactivate yourself or remove your own Administrator role.")
-            remains_admin = new_role == config.ROLE_ADMIN and is_active
-            if not remains_admin and active_admin_count(users, exclude_id=uid) == 0:
-                errors.append("There must always be at least one active Administrator.")
+                new_department = st.selectbox(
+                    "Department",
+                    department_options,
+                    index=department_index,
+                    key=f"eu_department_{uid}_{e}",
+                )
+                new_phone = st.text_input(
+                    "Registered phone number (Ghana)",
+                    value=row["phone"],
+                    placeholder="024 123 4567",
+                    key=f"eu_phone_{uid}_{e}",
+                )
+                new_pin = st.text_input(
+                    "New PIN (leave blank to keep the current PIN)",
+                    max_chars=config.PIN_MAX_LENGTH, key=f"eu_pin_{uid}_{e}",
+                )
+                is_active = st.checkbox(
+                    "Account active", value=row["active"].lower() == "yes", key=f"eu_active_{uid}_{e}"
+                )
+                save = st.form_submit_button("Save changes", type="primary", icon=":material/save:")
+            if is_me:
+                st.caption("This is your own account: you cannot deactivate it or remove your Administrator role.")
 
-            if errors:
-                for msg in errors:
-                    st.error(msg)
-            else:
-                updates = {
-                    "full_name": name, "username": uname, "role": new_role,
-                    "department": (
-                        "" if new_department == config.DEPARTMENT_UNASSIGNED
-                        else new_department
-                    ),
-                    "active": "Yes" if is_active else "No",
-                }
-                if new_pin:
-                    updates["pin"] = storage.pin_for_storage(new_pin)
-                if normalized_phone:
-                    updates["phone"] = normalized_phone
-                try:
-                    if not storage.update_user_account(uid, account_username, updates):
-                        raise storage.StorageError("The selected user account could not be found.")
-                    if is_me:
-                        st.session_state[auth.SESSION_KEY].update(
-                            {"full_name": name, "username": uname}
-                        )
-                    bump("n_edit_user")
-                    ui.flash(f"Saved changes for {name}.")
-                    st.rerun()
-                except storage.StorageError as ex:
-                    st.error(str(ex))
+            if save:
+                name = name.strip()
+                uname = uname.strip().lower()
+                raw_phone = new_phone.strip()
+                normalized_phone = normalize_gh_phone(raw_phone) if raw_phone else ""
+                new_pin = new_pin.strip()
+                errors = []
+                if not name:
+                    errors.append("Full name is required.")
+                if not USERNAME_RE.match(uname):
+                    errors.append("Username must be 3 to 30 characters: letters, numbers, . _ -")
+                else:
+                    clash = users[(users["username"].str.lower() == uname) & (users["user_id"] != uid)]
+                    if not clash.empty:
+                        errors.append(f"The username '{uname}' is already taken.")
+                if new_pin and not auth.validate_pin_format(new_pin):
+                    errors.append(
+                        f"PIN must be {config.PIN_MIN_LENGTH} to {config.PIN_MAX_LENGTH} digits (numbers only)."
+                    )
+                if raw_phone and not normalized_phone:
+                    errors.append("Enter a valid Ghanaian phone number.")
+                if is_me and (new_role != config.ROLE_ADMIN or not is_active):
+                    errors.append("You cannot deactivate yourself or remove your own Administrator role.")
+                remains_admin = new_role == config.ROLE_ADMIN and is_active
+                if not remains_admin and active_admin_count(users, exclude_id=uid) == 0:
+                    errors.append("There must always be at least one active Administrator.")
+
+                if errors:
+                    for msg in errors:
+                        st.error(msg)
+                else:
+                    updates = {
+                        "full_name": name, "username": uname, "role": new_role,
+                        "department": (
+                            "" if new_department == config.DEPARTMENT_UNASSIGNED
+                            else new_department
+                        ),
+                        "active": "Yes" if is_active else "No",
+                    }
+                    if new_pin:
+                        updates["pin"] = storage.pin_for_storage(new_pin)
+                    if normalized_phone:
+                        updates["phone"] = normalized_phone
+                    try:
+                        if not storage.update_user_account(uid, account_username, updates):
+                            raise storage.StorageError("The selected user account could not be found.")
+                        if is_me:
+                            st.session_state[auth.SESSION_KEY].update(
+                                {"full_name": name, "username": uname}
+                            )
+                        bump("n_edit_user")
+                        ui.flash(f"Saved changes for {name}.")
+                        st.rerun()
+                    except storage.StorageError as ex:
+                        st.error(str(ex))
 
 # ======================= VIEW ALL DATA =======================
 with tab_data:

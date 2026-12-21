@@ -17,7 +17,7 @@ def _staff(include_admin: bool = True) -> pd.DataFrame:
     users = storage.read_table("users")
     users = users[users["active"].str.lower() == "yes"]
     if not include_admin:
-        users = users[users["role"] != config.ROLE_ADMIN]
+        users = users[~users["role"].isin([config.ROLE_ADMIN, config.ROLE_SUPER_ADMIN])]
     return users.sort_values("full_name")
 
 
