@@ -15,10 +15,12 @@ class RolePermissionTests(unittest.TestCase):
         self.assertEqual(
             set(config.ROLE_PAGES[role]),
             {
-                "home", "reception", "workshop", "manager", "messages",
+                "home", "reception", "workshop", "manager", "documents", "messages",
                 "my_attendance", "sign_attendance", "my_account",
             },
         )
+        for r in (config.ROLE_WORKSHOP, config.ROLE_MANAGER):   # shared job card / waybill archive
+            self.assertIn("documents", config.ROLE_PAGES[r])
         for pages in config.ROLE_PAGES.values():          # everyone gets Home and Messages
             self.assertEqual(pages[0], "home")
             self.assertIn("messages", pages)

@@ -2,7 +2,7 @@ import streamlit as st
 
 import config
 from reminders import render_due_overview, render_set_next_due
-from utils import auth, storage, ui
+from utils import auth, documents, storage, ui
 from estimate import render_estimate_history, render_estimate_page
 
 user = auth.require_role(
@@ -21,10 +21,10 @@ NEXT_STEP = {
 }
 
 
-def change_status(job_id: str, expected_old: str, new_status: str):
+def change_status(job_id: str, expected_old: str, new_status: str, extra: dict | None = None):
     """Change a job's status and write it to the status log. Returns (ok, message)."""
     stamp = storage.now_str()
-    updates = {"status": new_status}
+    updates = {"status": new_status, **(extra or {})}
     if new_status == config.STATUS_FINISHED:
         updates["finished_at"] = stamp
         updates["finished_by"] = user["username"]
@@ -62,17 +62,56 @@ def change_status(job_id: str, expected_old: str, new_status: str):
     return True, f"{job_id}: {expected_old} → {new_status}"
 
 
-def apply_change(job_id: str, expected_old: str, new_status: str) -> None:
+def apply_change(job_id: str, expected_old: str, new_status: str, extra: dict | None = None) -> None:
     """Move a job on. Customers are contacted by Reception, never from the workshop."""
     try:
-        ok, msg = change_status(job_id, expected_old, new_status)
+        ok, msg = change_status(job_id, expected_old, new_status, extra)
     except storage.StorageError as e:
         ok, msg = False, str(e)
     if ok and new_status == config.STATUS_FINISHED:
         msg = f"{msg} Reception will let the customer know it is ready."
     ui.flash(msg, "success" if ok else "warning")
     st.session_state.pop(PENDING_UPDATE_KEY, None)
+    st.session_state.pop(DONE_KEY, None)
     st.rerun(scope="fragment")
+
+
+DONE_KEY = "workshop_done_pending"
+NEXT_SERVICE_CHOICES = {"3 months": 3, "6 months": 6, "12 months": 12, "Pick a date": 0, "No next service": -1}
+
+
+def _add_months(d, months: int):
+    import calendar
+    y, m = divmod(d.month - 1 + months, 12)
+    y, m = d.year + y, m + 1
+    return d.replace(year=y, month=m, day=min(d.day, calendar.monthrange(y, m)[1]))
+
+
+def work_done_form(jid: str, status: str) -> None:
+    """Workshop chooses the next service date when finishing the job."""
+    today = storage.now().date()
+    with st.container(border=True, key=f"doneform_{jid}"):
+        st.markdown("**Next service date**")
+        choice = st.pills("When is the next service due?", list(NEXT_SERVICE_CHOICES),
+                          default="12 months", key=f"done_choice_{jid}", label_visibility="collapsed")
+        months = NEXT_SERVICE_CHOICES.get(choice or "12 months", 12)
+        if months == 0:
+            due = st.date_input("Next service on", value=_add_months(today, 12), min_value=today,
+                                format="DD/MM/YYYY", key=f"done_date_{jid}")
+        elif months > 0:
+            due = _add_months(today, months)
+            st.caption(f"Next service: **{due:%d %b %Y}**")
+        else:
+            due = None
+            st.caption("No service reminder will be sent for this instrument.")
+        a, b = st.columns(2)
+        if a.button("Confirm work done", key=f"done_ok_{jid}", type="primary", width="stretch"):
+            extra = {"next_service_date": due.isoformat() if due else "",
+                     "service_interval_months": str(months) if months > 0 else ""}
+            apply_change(jid, status, config.STATUS_FINISHED, extra)
+        if b.button("Cancel", key=f"done_cancel_{jid}", width="stretch"):
+            st.session_state.pop(DONE_KEY, None)
+            st.rerun(scope="fragment")
 
 
 def job_card(job: dict, cust_map: dict, inst_map: dict) -> None:
@@ -84,11 +123,16 @@ def job_card(job: dict, cust_map: dict, inst_map: dict) -> None:
     with st.container(border=True):
         left, right = st.columns([3, 1.4])
         with left:
-            st.markdown(f"**{jid} · {job['serial_number']}** — {inst.get('instrument_type', '')}")
+            what = " ".join(x for x in (inst.get("brand", ""), inst.get("model", ""),
+                                        inst.get("instrument_type", "")) if x)
+            st.markdown(f"**{jid} · {job['serial_number']}** — {what}")
             extra = " · ".join(x for x in (cust.get("phone", ""), cust.get("company", "")) if x)
             st.write(f"{cust.get('name', 'Unknown customer')}" + (f" · {extra}" if extra else ""))
             reason = job["reason_type"] + (f" — {job['description']}" if job["description"] else "")
             st.write(reason)
+            details = " · ".join(x for x in (documents.faults_text(job), documents.accessories_text(job)) if x)
+            if details:
+                st.caption(details)
             st.caption(f"Logged {job['logged_at']} by {job['logged_by']}")
         with right:
             st.markdown(f"Status: **{status}**")
@@ -96,11 +140,14 @@ def job_card(job: dict, cust_map: dict, inst_map: dict) -> None:
                 new_status, label = NEXT_STEP[status]
                 if st.button(label, key=f"next_{jid}", type="primary"):
                     apply_change(jid, status, new_status)
-            elif status == config.STATUS_STARTED:
+            elif status == config.STATUS_STARTED and st.session_state.get(DONE_KEY) != jid:
                 if st.button("Work Done", key=f"done_{jid}", type="primary",
-                             help="Marks the job finished and returns it to Reception, "
+                             help="Choose the next service date, then the job returns to Reception, "
                                   "who will tell the customer."):
-                    apply_change(jid, status, config.STATUS_FINISHED)
+                    st.session_state[DONE_KEY] = jid
+                    st.rerun(scope="fragment")
+        if status == config.STATUS_STARTED and st.session_state.get(DONE_KEY) == jid:
+            work_done_form(jid, status)
 
 
 @st.fragment(run_every=REFRESH_SECONDS)

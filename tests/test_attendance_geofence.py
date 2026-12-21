@@ -1,3 +1,4 @@
+import config
 import unittest
 from datetime import date, datetime
 from unittest.mock import patch
@@ -74,3 +75,27 @@ class AttendanceGeofenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GeofenceMessageTests(unittest.TestCase):
+    OFFICE = (5.567989, -0.206333)
+
+    def test_far_away_says_how_far(self):
+        ok, _, msg = attendance.check_geofence(5.6, -0.2, 10, *self.OFFICE, radius_m=150)
+        self.assertFalse(ok)
+        self.assertIn("from the office", msg)
+
+    def test_inside_but_imprecise_says_use_phone(self):
+        # 40 m from the office, but the laptop only knows its position to within 400 m
+        ok, _, msg = attendance.check_geofence(5.56835, -0.206333, 400, *self.OFFICE, radius_m=150)
+        self.assertFalse(ok)
+        self.assertIn("not precise enough", msg)
+        self.assertIn("phone", msg)
+
+    def test_precise_phone_at_office_passes(self):
+        ok, _, _ = attendance.check_geofence(5.56835, -0.206333, 15, *self.OFFICE, radius_m=150)
+        self.assertTrue(ok)
+
+    def test_configured_radius_is_150_m(self):
+        self.assertEqual(config.ATTENDANCE_RADIUS_METERS, 150)
+

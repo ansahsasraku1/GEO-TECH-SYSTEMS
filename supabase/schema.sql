@@ -11,6 +11,8 @@ CREATE SEQUENCE IF NOT EXISTS public.attendance_corrections_id_seq;
 CREATE SEQUENCE IF NOT EXISTS public.activity_log_id_seq;
 CREATE SEQUENCE IF NOT EXISTS public.messages_id_seq;
 CREATE SEQUENCE IF NOT EXISTS public.message_reads_id_seq;
+CREATE SEQUENCE IF NOT EXISTS public.job_cards_id_seq;
+CREATE SEQUENCE IF NOT EXISTS public.waybills_id_seq;
 
 CREATE TABLE IF NOT EXISTS public.users (
     user_id TEXT PRIMARY KEY,
@@ -208,6 +210,51 @@ CREATE TABLE IF NOT EXISTS public.activity_log (
     record_table TEXT NOT NULL DEFAULT '',
     record_id TEXT NOT NULL DEFAULT ''
 );
+
+-- Job cards, waybills, and the extra instrument / visit details (December 2026).
+ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.instruments ADD COLUMN IF NOT EXISTS brand TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.instruments ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS card_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS accessories TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS faults TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS public.job_cards (
+    card_id TEXT PRIMARY KEY,
+    card_no INTEGER NOT NULL,
+    date DATE,
+    customer_id TEXT NOT NULL REFERENCES public.customers(customer_id)
+        ON UPDATE CASCADE ON DELETE RESTRICT,
+    customer_name TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    contact_person TEXT NOT NULL DEFAULT '',
+    order_no TEXT NOT NULL DEFAULT '',
+    prepared_by TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITHOUT TIME ZONE,
+    created_by TEXT NOT NULL DEFAULT '',
+    printed_at TIMESTAMP WITHOUT TIME ZONE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS job_cards_no_uidx ON public.job_cards (card_no);
+
+CREATE TABLE IF NOT EXISTS public.waybills (
+    waybill_id TEXT PRIMARY KEY,
+    waybill_no INTEGER NOT NULL,
+    date DATE,
+    card_id TEXT NOT NULL DEFAULT '',
+    customer_id TEXT NOT NULL DEFAULT '',
+    to_name TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    driver_name TEXT NOT NULL DEFAULT '',
+    lpo_no TEXT NOT NULL DEFAULT '',
+    vehicle_no TEXT NOT NULL DEFAULT '',
+    items TEXT NOT NULL DEFAULT '[]',
+    dispatched_by TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITHOUT TIME ZONE,
+    created_by TEXT NOT NULL DEFAULT '',
+    printed_at TIMESTAMP WITHOUT TIME ZONE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS waybills_no_uidx ON public.waybills (waybill_no);
 
 CREATE TABLE IF NOT EXISTS public.messages (
     msg_id TEXT PRIMARY KEY,
@@ -459,7 +506,8 @@ BEGIN
         'users', 'customers', 'instruments', 'jobs', 'status_log',
         'expected_visits', 'attendance', 'app_settings', 'estimates',
         'reminder_logs', 'app_assets', 'overtime', 'overtime_staff',
-        'attendance_corrections', 'activity_log', 'messages', 'message_reads'
+        'attendance_corrections', 'activity_log', 'messages', 'message_reads',
+        'job_cards', 'waybills'
     ]
     LOOP
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', table_name);

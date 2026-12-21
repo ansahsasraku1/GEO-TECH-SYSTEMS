@@ -13,7 +13,7 @@ user = auth.require_role()
 ICONS = {
     "reception": "storefront", "workshop": "build", "manager": "monitoring",
     "admin": "admin_panel_settings", "send_email": "mail", "my_attendance": "event_available",
-    "sign_attendance": "how_to_reg", "my_account": "account_circle", "messages": "forum",
+    "sign_attendance": "how_to_reg", "my_account": "account_circle", "messages": "forum", "documents": "folder_open",
 }
 TEXT = {
     "reception": "Register customers and instruments, and log visits.",
@@ -25,6 +25,7 @@ TEXT = {
     "sign_attendance": "Sign in or out at the office.",
     "my_account": "Change your PIN and phone number.",
     "messages": "Chat with one colleague or send a note to everyone.",
+    "documents": "Find and reprint job cards and waybills.",
 }
 
 now = storage.now()

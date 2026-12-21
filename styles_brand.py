@@ -318,6 +318,41 @@ def brand_css() -> str:
         box-shadow: inset 0 0 0 3px {BLUE} !important; border-radius: 20px !important;
     }}
 
+    /* ---------- service reminder cards ---------- */
+    [class*="st-key-rem_overdue_"], [class*="st-key-rem_soon_"], [class*="st-key-rem_later_"] {{
+        background: #fff !important;
+        border-radius: 16px !important;
+        border-left-width: 5px !important;
+        padding: 0.85rem 1rem 0.85rem 1.15rem !important;
+        transition: box-shadow 140ms ease;
+    }}
+    [class*="st-key-rem_overdue_"] {{ border-left-color: {RED} !important; }}
+    [class*="st-key-rem_soon_"]    {{ border-left-color: {YELLOW} !important; }}
+    [class*="st-key-rem_later_"]   {{ border-left-color: {BLUE} !important; }}
+    [class*="st-key-rem_overdue_"]:hover, [class*="st-key-rem_soon_"]:hover,
+    [class*="st-key-rem_later_"]:hover {{ box-shadow: 0 12px 28px -18px rgba(11, 61, 145, 0.45); }}
+    .gt-rem-top {{ display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.35rem; flex-wrap: wrap; }}
+    .gt-rem-badge {{
+        font-size: 0.76rem; font-weight: 700; padding: 0.18rem 0.6rem; border-radius: 999px;
+        font-variant-numeric: tabular-nums;
+    }}
+    .gt-rem-badge.overdue {{ background: #fde8e8; color: #a61b1b; }}
+    .gt-rem-badge.soon    {{ background: #fdf1d2; color: #7a5300; }}
+    .gt-rem-badge.later   {{ background: #e8effb; color: {BLUE}; }}
+    .gt-rem-due {{ font-size: 0.82rem; color: #5d6a82; font-variant-numeric: tabular-nums; }}
+    .gt-rem-name {{
+        font-family: {DISPLAY}; font-weight: 750; font-size: 1.08rem; color: {INK}; line-height: 1.25;
+    }}
+    .gt-rem-company {{ font-family: "Inter", sans-serif; font-weight: 500; font-size: 0.92rem; color: #5d6a82; }}
+    .gt-rem-item {{ font-size: 0.9rem; color: #3b4660; margin: 0.15rem 0 0.45rem; }}
+    .gt-rem-contacts {{ display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.35rem; }}
+    .gt-rem-contact {{
+        font-size: 0.8rem; background: #f1f4f9; color: #3b4660; border-radius: 8px; padding: 0.15rem 0.5rem;
+    }}
+    .gt-rem-contact.none {{ background: transparent; color: #98a2b3; border: 1px dashed #d5dcea; }}
+    .gt-rem-last {{ font-size: 0.78rem; color: #15803d; }}
+    .gt-rem-last.never {{ color: #98a2b3; }}
+
     /* ---------- messages ---------- */
     .gt-thread-head {{ display: flex; align-items: center; gap: 0.8rem; margin: 0.2rem 0 0.7rem; }}
     .gt-avatar {{

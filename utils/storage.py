@@ -31,18 +31,19 @@ TABLES = {
     },
     "customers": {
         "file": "customers.csv", "id_col": "customer_id", "prefix": "C",
-        "columns": ["customer_id", "name", "phone", "email", "company", "created_at"],
+        "columns": ["customer_id", "name", "phone", "email", "company", "created_at", "address"],
     },
     "instruments": {
         "file": "instruments.csv", "id_col": "instrument_id", "prefix": "I",
-        "columns": ["instrument_id", "customer_id", "serial_number", "instrument_type", "created_at"],
+        "columns": ["instrument_id", "customer_id", "serial_number", "instrument_type", "created_at",
+                    "brand", "model"],
     },
     "jobs": {
         "file": "jobs.csv", "id_col": "job_id", "prefix": "J",
         "columns": ["job_id", "customer_id", "instrument_id", "serial_number", "reason_type",
                     "description", "status", "logged_by", "logged_at", "finished_at",
                     "finished_by", "email_sent_at", "next_service_date",
-                    "service_interval_months"],
+                    "service_interval_months", "card_id", "accessories", "faults"],
     },
     "status_log": {
         "file": "status_log.csv", "id_col": "log_id", "prefix": "L",
@@ -86,6 +87,21 @@ TABLES = {
         "file": "activity_log.csv", "id_col": "log_id", "prefix": "ACT",
         "columns": ["log_id", "timestamp", "user_id", "username", "full_name", "role",
                     "category", "action", "details", "record_table", "record_id"],
+    },
+    # Job cards (Repairs Service Form): one per customer visit, several instruments
+    # (each instrument is a row in "jobs" with this card_id).
+    "job_cards": {
+        "file": "job_cards.csv", "id_col": "card_id", "prefix": "JC",
+        "columns": ["card_id", "card_no", "date", "customer_id", "customer_name", "phone",
+                    "address", "contact_person", "order_no", "prepared_by", "created_at",
+                    "created_by", "printed_at"],
+    },
+    # Waybills: goods leaving the company. "items" holds the goods table as JSON.
+    "waybills": {
+        "file": "waybills.csv", "id_col": "waybill_id", "prefix": "WB",
+        "columns": ["waybill_id", "waybill_no", "date", "card_id", "customer_id", "to_name",
+                    "address", "driver_name", "lpo_no", "vehicle_no", "items", "dispatched_by",
+                    "created_at", "created_by", "printed_at"],
     },
     # Staff messages: to one person, or to everyone (recipient_id = "ALL").
     "messages": {
@@ -158,6 +174,10 @@ _POSTGRES_COLUMN_TYPES = {
     },
     "activity_log": {"timestamp": "timestamp"},
     "messages": {"sent_at": "timestamp"},
+    "job_cards": {"date": "date", "created_at": "timestamp", "printed_at": "timestamp",
+                  "card_no": "integer"},
+    "waybills": {"date": "date", "created_at": "timestamp", "printed_at": "timestamp",
+                 "waybill_no": "integer"},
     "message_reads": {"read_at": "timestamp"},
     "app_assets": {"updated_at": "timestamp"},
 }

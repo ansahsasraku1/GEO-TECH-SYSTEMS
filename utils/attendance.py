@@ -121,7 +121,17 @@ def check_geofence(latitude, longitude, accuracy_m, office_latitude, office_long
 
     distance = distance_between_m(latitude, longitude, office_latitude, office_longitude)
     if distance + accuracy_m > radius_m:
-        return False, distance, "Your location is outside the confirmed attendance area."
+        if distance > radius_m:
+            return False, distance, (
+                f"You are about {distance:,.0f} m from the office. Attendance can only be "
+                f"signed within {radius_m:,.0f} m."
+            )
+        # Inside the area, but the device cannot say precisely enough where it is.
+        return False, distance, (
+            f"Your location is not precise enough (accurate to ±{accuracy_m:,.0f} m; it must be "
+            f"within {radius_m:,.0f} m of the office). Sign in on your phone with location turned "
+            "on, or step near a window and try again."
+        )
     return True, distance, "Your location is within the attendance area."
 
 
