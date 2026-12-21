@@ -69,11 +69,16 @@ def set_pin(user_id: str, username: str, pin: str) -> None:
         raise ValueError(
             f"PIN must be {config.PIN_MIN_LENGTH} to {config.PIN_MAX_LENGTH} digits."
         )
+    if pin == config.DEFAULT_PIN:
+        raise ValueError(f"{config.DEFAULT_PIN} is the starting PIN everyone gets. Choose your own PIN.")
     saved = storage.update_user_account(
-        user_id, username, {"pin": storage.pin_for_storage(pin)}
+        user_id, username, {"pin": storage.pin_for_storage(pin), "pin_must_change": ""}
     )
     if not saved:
         raise storage.StorageError("The account was not found or its PIN could not be saved.")
+    user = st.session_state.get(SESSION_KEY)
+    if user and user.get("user_id") == user_id:
+        user["must_change_pin"] = False
 
 
 def set_phone(user_id: str, username: str, phone: str) -> None:
@@ -115,7 +120,29 @@ def authenticate(username: str, pin: str):
         "username": row["username"],
         "full_name": row["full_name"],
         "role": row["role"],
+        "must_change_pin": str(row.get("pin_must_change", "")).strip().lower() == "yes",
     }
+
+
+# ---------- New accounts and PIN resets ----------
+def account_sms(full_name: str, username: str, reset: bool = False) -> str:
+    first = (full_name or "").split()[0] if (full_name or "").split() else "there"
+    company = config.COMPANY_NAME.rstrip(".")
+    if reset:
+        intro = f"Hello {first}, your {company} staff PIN has been reset."
+    else:
+        intro = f"Hello {first}, your {company} staff account is ready."
+    return (f"{intro} Open {config.APP_URL} and log in with username: {username} and PIN: "
+            f"{config.DEFAULT_PIN}. You will then choose your own PIN.")
+
+
+def send_account_sms(phone: str, full_name: str, username: str, reset: bool = False) -> tuple[bool, str]:
+    """Text the person their username and starting PIN. Returns (ok, message)."""
+    from reminders import normalize_gh_phone, send_sms
+    local = normalize_gh_phone(phone)
+    if not local:
+        return False, "No valid phone number on the account."
+    return send_sms(local, account_sms(full_name, username, reset))
 
 
 # ---------- Session ----------

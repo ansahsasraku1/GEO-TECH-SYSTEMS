@@ -135,17 +135,14 @@ with tab_users:
                 placeholder="024 123 4567",
                 key=f"nu_phone_{k}",
             )
-            pin = st.text_input(
-                f"PIN * ({config.PIN_MIN_LENGTH} to {config.PIN_MAX_LENGTH} digits)",
-                max_chars=config.PIN_MAX_LENGTH, key=f"nu_pin_{k}",
-            )
+            st.caption(f"The person is texted the app link, their username and the starting PIN "
+                       f"{config.DEFAULT_PIN}. They choose their own PIN when they first log in.")
             create = st.form_submit_button("Create user", type="primary", icon=":material/person_add:")
 
         if create:
             full_name = full_name.strip()
             username = username.strip().lower()
             phone = normalize_gh_phone(phone)
-            pin = pin.strip()
             errors = []
             if not full_name:
                 errors.append("Full name is required.")
@@ -157,10 +154,6 @@ with tab_users:
                 errors.append("Select a department.")
             if not phone:
                 errors.append("Enter a valid Ghanaian phone number for SMS verification.")
-            if not auth.validate_pin_format(pin):
-                errors.append(
-                    f"PIN must be {config.PIN_MIN_LENGTH} to {config.PIN_MAX_LENGTH} digits (numbers only)."
-                )
             if errors:
                 for msg in errors:
                     st.error(msg)
@@ -169,13 +162,19 @@ with tab_users:
                     saved = storage.append_row("users", {
                         "username": username, "full_name": full_name, "role": role,
                         "department": department, "phone": phone,
-                        "pin": storage.pin_for_storage(pin), "active": "Yes",
+                        "pin": storage.pin_for_storage(config.DEFAULT_PIN), "active": "Yes",
+                        "pin_must_change": "Yes",
                     })
                     bump("n_new_user")
-                    ui.flash(
-                        f"User {saved['full_name']} ({saved['username']}) created as "
-                        f"{saved['role']} in {saved['department']}."
-                    )
+                    sent, detail = auth.send_account_sms(phone, full_name, username)
+                    created = (f"User {saved['full_name']} ({saved['username']}) created as "
+                               f"{saved['role']} in {saved['department']}.")
+                    if sent:
+                        ui.flash(f"{created} Their login details were texted to {phone}.")
+                    else:
+                        ui.flash(f"{created} The text to {phone} did not go out ({detail}). Tell them: "
+                                 f"username {username}, PIN {config.DEFAULT_PIN}, at {config.APP_URL}.",
+                                 "warning")
                     st.rerun()
                 except storage.StorageError as e:
                     st.error(str(e))
@@ -235,9 +234,10 @@ with tab_users:
                     placeholder="024 123 4567",
                     key=f"eu_phone_{uid}_{e}",
                 )
-                new_pin = st.text_input(
-                    "New PIN (leave blank to keep the current PIN)",
-                    max_chars=config.PIN_MAX_LENGTH, key=f"eu_pin_{uid}_{e}",
+                reset_pin = st.checkbox(
+                    f"Reset PIN to {config.DEFAULT_PIN} and text the login details",
+                    key=f"eu_pin_{uid}_{e}",
+                    help="For someone who forgot their PIN. They choose a new one when they log in.",
                 )
                 is_active = st.checkbox(
                     "Account active", value=row["active"].lower() == "yes", key=f"eu_active_{uid}_{e}"
@@ -251,7 +251,6 @@ with tab_users:
                 uname = uname.strip().lower()
                 raw_phone = new_phone.strip()
                 normalized_phone = normalize_gh_phone(raw_phone) if raw_phone else ""
-                new_pin = new_pin.strip()
                 errors = []
                 if not name:
                     errors.append("Full name is required.")
@@ -261,10 +260,6 @@ with tab_users:
                     clash = users[(users["username"].str.lower() == uname) & (users["user_id"] != uid)]
                     if not clash.empty:
                         errors.append(f"The username '{uname}' is already taken.")
-                if new_pin and not auth.validate_pin_format(new_pin):
-                    errors.append(
-                        f"PIN must be {config.PIN_MIN_LENGTH} to {config.PIN_MAX_LENGTH} digits (numbers only)."
-                    )
                 if raw_phone and not normalized_phone:
                     errors.append("Enter a valid Ghanaian phone number.")
                 if is_me and (new_role != config.ROLE_ADMIN or not is_active):
@@ -285,8 +280,9 @@ with tab_users:
                         ),
                         "active": "Yes" if is_active else "No",
                     }
-                    if new_pin:
-                        updates["pin"] = storage.pin_for_storage(new_pin)
+                    if reset_pin:
+                        updates["pin"] = storage.pin_for_storage(config.DEFAULT_PIN)
+                        updates["pin_must_change"] = "Yes"
                     if normalized_phone:
                         updates["phone"] = normalized_phone
                     try:
@@ -297,7 +293,15 @@ with tab_users:
                                 {"full_name": name, "username": uname}
                             )
                         bump("n_edit_user")
-                        ui.flash(f"Saved changes for {name}.")
+                        note = ""
+                        if reset_pin:
+                            sent, detail = auth.send_account_sms(normalized_phone or row["phone"], name,
+                                                                 uname, reset=True)
+                            note = (" The new login details were texted to them." if sent else
+                                    f" The text did not go out ({detail}); tell them their PIN is "
+                                    f"{config.DEFAULT_PIN}.")
+                        ui.flash(f"Saved changes for {name}.{note}", "success" if not note or "texted" in note
+                                 else "warning")
                         st.rerun()
                     except storage.StorageError as ex:
                         st.error(str(ex))

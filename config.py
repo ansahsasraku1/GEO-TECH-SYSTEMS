@@ -38,6 +38,11 @@ OFFICE_LONGITUDE = -0.206333
 ATTENDANCE_RADIUS_METERS = 150          # metres around the office; sign-ins need distance + GPS accuracy inside this
 # Optional absolute attendance-page URL for the QR code. Blank uses the current page URL.
 ATTENDANCE_APP_URL = "https://geotechsystems.streamlit.app/Sign_Attendance"
+# Link texted to new staff with their username and first PIN.
+APP_URL = "https://geotechsystems.streamlit.app"
+# Every new account (and every PIN reset by an Administrator) starts with this PIN.
+# The person must choose their own PIN the first time they log in.
+DEFAULT_PIN = "0000"
 
 # ---------- Data ----------
 DATA_DIR = str(BASE_DIR / "data")

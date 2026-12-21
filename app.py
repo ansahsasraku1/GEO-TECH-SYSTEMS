@@ -86,6 +86,40 @@ def _super_admin_quiz(where: str) -> None:
         st.rerun(scope="app")
 
 
+def _choose_own_pin(user: dict) -> None:
+    """Shown after logging in with the starting PIN (new account or reset by an Administrator)."""
+    _, mid, _ = st.columns([1, 1.4, 1])
+    with mid, st.container(border=True):
+        st.subheader("Choose your own PIN")
+        st.write(f"Welcome, {user['full_name']}. You logged in with the starting PIN "
+                 f"{config.DEFAULT_PIN}. Choose a PIN only you know before you continue.")
+        with st.form("choose_pin", border=False):
+            p1 = st.text_input(f"New PIN ({config.PIN_MIN_LENGTH} to {config.PIN_MAX_LENGTH} digits)",
+                               type="password", max_chars=config.PIN_MAX_LENGTH)
+            p2 = st.text_input("Type it again", type="password", max_chars=config.PIN_MAX_LENGTH)
+            ok = st.form_submit_button("Save my PIN", type="primary", width="stretch",
+                                       icon=":material/lock:")
+        if st.button("Log out", width="stretch"):
+            auth.logout()
+            st.rerun()
+        if ok:
+            p1, p2 = p1.strip(), p2.strip()
+            if p1 != p2:
+                st.error("The two PINs do not match.")
+            elif len(set(p1)) == 1 and len(p1) > 0:
+                st.error("Do not use the same digit repeated (like 1111). Choose a harder PIN.")
+            else:
+                try:
+                    auth.set_pin(user["user_id"], user["username"], p1)
+                except (ValueError, storage.StorageError) as e:
+                    st.error(str(e))
+                else:
+                    activity.record("Account", "Chose own PIN", f"{user['username']} set their own PIN.",
+                                    actor=user)
+                    st.toast("Your PIN is saved. Use it from now on.", icon="✅")
+                    st.rerun()
+
+
 def _login_form(where: str, show_cancel: bool = False):
     """Username + PIN form with the automatic attendance check (used on the landing
     page and in the Staff Login dialog)."""
@@ -511,4 +545,7 @@ if requested_page_path:
 if st.session_state.get("open_login_dialog", False):
     _show_login_dialog()
 render_header(current, pages, getattr(navigation, "title", None))
+if current and current.get("must_change_pin"):
+    _choose_own_pin(current)          # first login: nothing else opens until a new PIN is set
+    st.stop()
 navigation.run()

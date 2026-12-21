@@ -257,6 +257,9 @@ CREATE TABLE IF NOT EXISTS public.waybills (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS waybills_no_uidx ON public.waybills (waybill_no);
 
+-- New accounts start with the default PIN and must choose their own at first login.
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS pin_must_change TEXT NOT NULL DEFAULT '';
+
 -- Collection hand-over and automatic customer messages (December 2026).
 ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS collected_at TIMESTAMP WITHOUT TIME ZONE;
 ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS collected_by TEXT NOT NULL DEFAULT '';

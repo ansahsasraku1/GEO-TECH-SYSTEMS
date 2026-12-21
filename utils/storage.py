@@ -26,7 +26,7 @@ TABLES = {
         "file": "users.csv", "id_col": "user_id", "prefix": "U",
         "columns": [
             "user_id", "username", "full_name", "role", "department", "phone",
-            "pin", "active", "created_at",
+            "pin", "active", "created_at", "pin_must_change",
         ],
     },
     "customers": {

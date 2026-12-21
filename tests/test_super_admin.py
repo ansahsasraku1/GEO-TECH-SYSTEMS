@@ -77,3 +77,45 @@ class SetupScriptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultPinTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        d = Path(self._tmp.name)
+
+        def secret(name, default=""):
+            return {"STORAGE_BACKEND": "csv", "INITIAL_ADMIN_PIN": "12345678"}.get(name, default)
+
+        self._stack = ExitStack()
+        for p in (patch("utils.storage.config.DATA_DIR", str(d)),
+                  patch("utils.storage._LOCK_PATH", str(d / ".lock")),
+                  patch("utils.storage.config.get_secret", side_effect=secret)):
+            self._stack.enter_context(p)
+        storage.init_storage()
+
+    def tearDown(self):
+        self._stack.close()
+        self._tmp.cleanup()
+
+    def test_new_account_must_choose_own_pin(self):
+        u = storage.append_row("users", {"username": "kwame", "full_name": "Kwame Boateng",
+                                         "role": config.ROLE_WORKSHOP, "phone": "0241234567",
+                                         "pin": storage.pin_for_storage(config.DEFAULT_PIN),
+                                         "active": "Yes", "pin_must_change": "Yes"})
+        user = auth.authenticate("kwame", config.DEFAULT_PIN)
+        self.assertTrue(user["must_change_pin"])
+        with self.assertRaises(ValueError):
+            auth.set_pin(u["user_id"], "kwame", config.DEFAULT_PIN)
+        auth.set_pin(u["user_id"], "kwame", "4826")
+        self.assertIsNone(auth.authenticate("kwame", config.DEFAULT_PIN))
+        self.assertFalse(auth.authenticate("kwame", "4826")["must_change_pin"])
+
+    def test_sms_text_has_link_username_and_pin(self):
+        text = auth.account_sms("Kwame Boateng", "kwame")
+        for part in ("Kwame", config.APP_URL, "kwame", config.DEFAULT_PIN):
+            self.assertIn(part, text)
+        sent = []
+        with patch("reminders.send_sms", side_effect=lambda p, m: (sent.append(p) or (True, "ok"))):
+            self.assertTrue(auth.send_account_sms("+233 24 123 4567", "Kwame", "kwame")[0])
+        self.assertEqual(sent, ["0241234567"])
