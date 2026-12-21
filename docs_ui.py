@@ -93,7 +93,8 @@ def render_job_card_builder(user: dict, customers: pd.DataFrame, instruments: pd
             with st.container(border=True):
                 st.markdown(f"#### Job card No. {documents.card_number(card['card_no'])} saved")
                 st.caption("It is in the archive and its instruments are on the Workshop board. "
-                           "Print it for the customer to sign.")
+                           "Print it for the customer to sign. The customer is sent a thank-you "
+                           "message automatically.")
                 print_panel("card", card, user, f"new_{last}")
                 if st.button("Start another job card", icon=":material/add:"):
                     st.session_state.pop("jc_last", None)
@@ -154,6 +155,8 @@ def render_job_card_builder(user: dict, customers: pd.DataFrame, instruments: pd
         except (ValueError, storage.StorageError) as e:
             st.error(str(e))
             return
+        from utils import notify
+        notify.thank_you_for_card(card["card_id"])
         st.session_state["jc_last"] = card["card_id"]
         st.session_state[ITEMS_KEY] = []
         st.session_state.pop("jc_for", None)
@@ -287,6 +290,8 @@ def render_waybill_builder(user: dict, customers: pd.DataFrame) -> None:
         except (ValueError, storage.StorageError) as e:
             st.error(str(e))
             return
+        if card_id:                 # instruments leaving on a waybill have been handed over
+            documents.mark_card_collected(card_id, user)
         st.session_state["wb_last"] = wb["waybill_id"]
         _bump("wb_n")
         st.rerun()

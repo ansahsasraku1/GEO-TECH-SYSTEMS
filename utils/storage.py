@@ -43,7 +43,8 @@ TABLES = {
         "columns": ["job_id", "customer_id", "instrument_id", "serial_number", "reason_type",
                     "description", "status", "logged_by", "logged_at", "finished_at",
                     "finished_by", "email_sent_at", "next_service_date",
-                    "service_interval_months", "card_id", "accessories", "faults"],
+                    "service_interval_months", "card_id", "accessories", "faults",
+                    "collected_at", "collected_by"],
     },
     "status_log": {
         "file": "status_log.csv", "id_col": "log_id", "prefix": "L",
@@ -103,6 +104,13 @@ TABLES = {
                     "address", "driver_name", "lpo_no", "vehicle_no", "items", "dispatched_by",
                     "created_at", "created_by", "printed_at"],
     },
+    # Automatic customer messages (thank-you, work done, service reminders). One row per
+    # (job, kind, stage) so nothing is ever sent twice.
+    "auto_messages": {
+        "file": "auto_messages.csv", "id_col": "am_id", "prefix": "AM",
+        "columns": ["am_id", "created_at", "kind", "stage", "job_id", "card_id", "customer_id",
+                    "serial_number", "channels", "status", "detail", "message"],
+    },
     # Staff messages: to one person, or to everyone (recipient_id = "ALL").
     "messages": {
         "file": "messages.csv", "id_col": "msg_id", "prefix": "M",
@@ -147,6 +155,7 @@ _POSTGRES_COLUMN_TYPES = {
         "logged_at": "timestamp",
         "finished_at": "timestamp",
         "email_sent_at": "timestamp",
+        "collected_at": "timestamp",
         "next_service_date": "date",
         "service_interval_months": "integer",
     },
@@ -174,6 +183,7 @@ _POSTGRES_COLUMN_TYPES = {
     },
     "activity_log": {"timestamp": "timestamp"},
     "messages": {"sent_at": "timestamp"},
+    "auto_messages": {"created_at": "timestamp"},
     "job_cards": {"date": "date", "created_at": "timestamp", "printed_at": "timestamp",
                   "card_no": "integer"},
     "waybills": {"date": "date", "created_at": "timestamp", "printed_at": "timestamp",
@@ -571,7 +581,11 @@ def _read_table_uncached(table: str, postgres: bool) -> pd.DataFrame:
                     sql.Identifier(table), sql.Identifier(TABLES[table]["id_col"])
                 )
             ).fetchall()
-        return pd.DataFrame(rows, columns=columns).fillna("").astype(str)
+        # Convert every value to text here: building the frame first lets pandas turn
+        # empty timestamps into "NaT"/"nan", which then look like real values.
+        return pd.DataFrame(
+            [{c: _clean(r.get(c)) for c in columns} for r in rows], columns=columns, dtype=str
+        )
     return _read_df(table)
 
 

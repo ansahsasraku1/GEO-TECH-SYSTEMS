@@ -427,6 +427,13 @@ try:
 except storage.StorageError:
     pass
 
+# Automatic service reminders to customers (checked at most every 30 minutes, in the background).
+try:
+    from utils import notify
+    notify.maybe_run_in_background()
+except Exception:
+    pass
+
 current = auth.current_user()
 pages = build_pages(current)
 try:

@@ -13,6 +13,7 @@ CREATE SEQUENCE IF NOT EXISTS public.messages_id_seq;
 CREATE SEQUENCE IF NOT EXISTS public.message_reads_id_seq;
 CREATE SEQUENCE IF NOT EXISTS public.job_cards_id_seq;
 CREATE SEQUENCE IF NOT EXISTS public.waybills_id_seq;
+CREATE SEQUENCE IF NOT EXISTS public.auto_messages_id_seq;
 
 CREATE TABLE IF NOT EXISTS public.users (
     user_id TEXT PRIMARY KEY,
@@ -255,6 +256,28 @@ CREATE TABLE IF NOT EXISTS public.waybills (
     printed_at TIMESTAMP WITHOUT TIME ZONE
 );
 CREATE UNIQUE INDEX IF NOT EXISTS waybills_no_uidx ON public.waybills (waybill_no);
+
+-- Collection hand-over and automatic customer messages (December 2026).
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS collected_at TIMESTAMP WITHOUT TIME ZONE;
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS collected_by TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS public.auto_messages (
+    am_id TEXT PRIMARY KEY,
+    created_at TIMESTAMP WITHOUT TIME ZONE,
+    kind TEXT NOT NULL DEFAULT '',
+    stage TEXT NOT NULL DEFAULT '',
+    job_id TEXT NOT NULL DEFAULT '',
+    card_id TEXT NOT NULL DEFAULT '',
+    customer_id TEXT NOT NULL DEFAULT '',
+    serial_number TEXT NOT NULL DEFAULT '',
+    channels TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT ''
+);
+-- One automatic message per job, kind and stage: never send the same reminder twice.
+CREATE UNIQUE INDEX IF NOT EXISTS auto_messages_once_uidx
+    ON public.auto_messages (kind, stage, job_id, card_id);
 
 CREATE TABLE IF NOT EXISTS public.messages (
     msg_id TEXT PRIMARY KEY,
@@ -507,7 +530,7 @@ BEGIN
         'expected_visits', 'attendance', 'app_settings', 'estimates',
         'reminder_logs', 'app_assets', 'overtime', 'overtime_staff',
         'attendance_corrections', 'activity_log', 'messages', 'message_reads',
-        'job_cards', 'waybills'
+        'job_cards', 'waybills', 'auto_messages'
     ]
     LOOP
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', table_name);

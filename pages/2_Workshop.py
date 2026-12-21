@@ -4,7 +4,7 @@ import streamlit as st
 import config
 from reminders import render_due_overview, render_set_next_due
 import docs_ui
-from utils import auth, documents, storage, ui
+from utils import auth, documents, notify, storage, ui
 from estimate import render_estimate_history, render_estimate_page
 
 user = auth.require_role(
@@ -71,7 +71,9 @@ def apply_change(job_id: str, expected_old: str, new_status: str, extra: dict | 
     except storage.StorageError as e:
         ok, msg = False, str(e)
     if ok and new_status == config.STATUS_FINISHED:
-        msg = f"{msg} Reception will let the customer know it is ready."
+        notify.work_done(job_id)
+        msg = (f"{msg} The customer is being told it is ready, and will be reminded before "
+               f"the next service.")
     ui.flash(msg, "success" if ok else "warning")
     st.session_state.pop(PENDING_UPDATE_KEY, None)
     st.session_state.pop(DONE_KEY, None)

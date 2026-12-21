@@ -125,6 +125,11 @@ PAGE_REGISTRY = {
 # Text every in-app staff message to the recipients' registered phones (Messages page).
 STAFF_MESSAGE_SMS_ALERTS = True
 
+# Automatic customer messages (SMS + email when on file), sent in the company's name:
+# thank-you when instruments are received, "work done" when the Workshop finishes, and
+# service reminders (a third of the time left, 2 weeks, 1 week and 1 day before).
+AUTO_CUSTOMER_MESSAGES = True
+
 # ---------- Who may contact customers in the company's name ----------
 # Service reminders, SMS and "ready for collection" notices: Reception only.
 CUSTOMER_MESSAGE_ROLES = {ROLE_RECEPTIONIST}

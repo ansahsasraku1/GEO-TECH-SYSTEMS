@@ -192,6 +192,22 @@ def card_jobs(card_id: str) -> list:
     return rows
 
 
+def mark_collected(job_id: str, user: dict) -> None:
+    with activity.acting_as(user):
+        storage.update_row("jobs", job_id, {"collected_at": storage.now_str(),
+                                             "collected_by": user.get("username", "")})
+
+
+def mark_card_collected(card_id: str, user: dict) -> int:
+    """Finished instruments on this card that are going back to the customer."""
+    jobs = storage.read_table("jobs")
+    ready = jobs[(jobs["card_id"] == card_id) & (jobs["status"] == config.STATUS_FINISHED)
+                 & (jobs["collected_at"] == "")]
+    for jid in ready["job_id"]:
+        mark_collected(jid, user)
+    return len(ready)
+
+
 def mark_printed(table: str, record_id: str) -> None:
     try:
         storage.update_row(table, record_id, {"printed_at": storage.now_str()})
