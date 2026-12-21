@@ -76,7 +76,25 @@ DEPARTMENTS = [
 ]
 
 # ---------- Jobs ----------
-REASON_TYPES = ["Repair", "General Repair", "Annual Service", "3-Month Service"]
+# Work requested on a job card (several can be ticked per instrument).
+REASON_TYPES = ["Diagnosis", "Calibration", "Servicing", "Repairs", "Part replacement"]
+
+# Job card (Repairs Service Form) checklists, as on the printed form.
+ACCESSORIES = ["Plumb bob", "Sunshade", "Rain cover", "Carry case", "Charger", "Compass",
+               "Target", "Mount", "Cable", "Battery adaptor"]
+FAULTS = ["Instrument has suffered physical damage", "Instrument has suffered water intrusion",
+          "Normal wear and tear", "Clean, check and adjust", "Warranty / customer complaint"]
+INSTRUMENT_TYPES = ["Total Station", "Auto Level", "Digital Level", "GNSS Receiver",
+                    "Theodolite", "Laser Level", "Controller / Data Collector", "Other"]
+
+# Document numbers continue from the paper books (first number used by the app).
+JOB_CARD_FIRST_NUMBER = 4124
+WAYBILL_FIRST_NUMBER = 15852
+
+# Company details printed on job cards and waybills.
+COMPANY_ADDRESS = "27 Samora Machel Rd. Asylum Down, P. O. Box GP 14727, Accra-Ghana"
+COMPANY_TELS = "Tel: 233-0302-245945, 226049 / 245747 / 233717   Fax: 233-0302-236475 / 233707"
+COMPANY_EMAILS = "E-mail: stephen@geotechsys.com / geotech@geotechsys.com   www.geotechsys.com"
 
 STATUS_AWAITING = "Awaiting Collection"     # logged at reception, workshop must collect
 STATUS_QUEUE = "Waiting / In Queue"
@@ -98,6 +116,7 @@ PAGE_REGISTRY = {
     "my_account":      {"file": "pages/8_My_Account.py",       "title": "My Account",       "icon": None},
     "forgot_pin":      {"file": "pages/9_Forgot_PIN.py",       "title": "Forgot PIN",       "icon": None},
     "messages":        {"file": "pages/11_Messages.py",        "title": "Messages",         "icon": None},
+    "documents":       {"file": "pages/12_Documents.py",       "title": "Job cards & waybills", "icon": None},
     # "track":         {"file": "pages/7_Track_Instrument.py", "title": "Track Instrument", "icon": None},
 }
 
@@ -123,14 +142,14 @@ def can_send_custom_email(role: str) -> bool:
 ROLE_PAGES = {
     ROLE_RECEPTIONIST: ["home", "reception", "messages", "send_email", "my_attendance",
                         "sign_attendance", "my_account"],
-    ROLE_WORKSHOP:     ["home", "workshop", "messages", "send_email", "my_attendance",
+    ROLE_WORKSHOP:     ["home", "workshop", "documents", "messages", "send_email", "my_attendance",
                         "sign_attendance", "my_account"],
-    ROLE_MANAGER:      ["home", "manager", "messages", "send_email", "my_attendance",
+    ROLE_MANAGER:      ["home", "manager", "documents", "messages", "send_email", "my_attendance",
                         "sign_attendance", "my_account"],
-    ROLE_ADMIN:        ["home", "admin", "manager", "messages", "my_attendance",
+    ROLE_ADMIN:        ["home", "admin", "manager", "documents", "messages", "my_attendance",
                         "sign_attendance", "my_account"],
     ROLE_NATIONAL_SERVICE: [
-        "home", "reception", "workshop", "manager", "messages",
+        "home", "reception", "workshop", "manager", "documents", "messages",
         "my_attendance", "sign_attendance", "my_account",
     ],
 }

@@ -75,13 +75,13 @@ def load_jobs() -> pd.DataFrame:
         "company": COLS["company"],
     })
     instruments = storage.read_table("instruments").rename(columns={
-        "instrument_type": COLS["instrument"],
+        "instrument_type": COLS["instrument"], "brand": COLS["brand"], "model": COLS["model"],
     })
     return (
         jobs        .merge(customers[["customer_id", COLS["customer"], COLS["company"],
                           COLS["contact"], COLS["email"]]],
                    on="customer_id", how="left")
-        .merge(instruments[["instrument_id", COLS["instrument"]]],
+        .merge(instruments[["instrument_id", COLS["instrument"], COLS["brand"], COLS["model"]]],
                on="instrument_id", how="left")
     )
 

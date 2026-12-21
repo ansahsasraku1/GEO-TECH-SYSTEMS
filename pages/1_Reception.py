@@ -9,6 +9,7 @@ from reminders import (log_send, normalize_gh_phone, render_due_overview,
 from mailer import render_compose_email_page, send_company_email
 from utils import auth, storage
 from ui_components import render_tile_grid
+import docs_ui
 
 user = auth.require_role(
     config.ROLE_RECEPTIONIST,
@@ -164,7 +165,17 @@ active_section = render_tile_grid(
         {
             "key": "visit",
             "label": "Log a Visit",
-            "description": "Record an instrument service or repair visit.",
+            "description": "Fill a job card for one or more instruments and print it.",
+        },
+        {
+            "key": "waybill",
+            "label": "Waybill",
+            "description": "Write and print a waybill for goods going out.",
+        },
+        {
+            "key": "archive",
+            "label": "Archive",
+            "description": "Find, reopen and reprint job cards and waybills.",
         },
         *messaging_tiles,
     ],
@@ -182,6 +193,7 @@ if active_section == "customers":
         phone = c2.text_input("Phone *", key=f"cust_phone_{n}")
         email = c1.text_input("Email", key=f"cust_email_{n}")
         company = c2.text_input("Company", key=f"cust_company_{n}")
+        address = st.text_input("Address", key=f"cust_address_{n}", placeholder="e.g. Amasaman")
         save_customer = st.form_submit_button("Save customer", type="primary")
 
     if save_customer:
@@ -207,6 +219,7 @@ if active_section == "customers":
             try:
                 saved = storage.append_row("customers", {
                     "name": name, "phone": phone, "email": email, "company": company,
+                    "address": address.strip(),
                 })
                 bump("n_cust")
                 flash(f"Customer {saved['name']} saved ({saved['customer_id']}).")
@@ -333,20 +346,30 @@ if active_section == "instruments":
                 st.caption("This customer has no instruments yet.")
             else:
                 st.dataframe(
-                    mine[["serial_number", "instrument_type", "created_at"]], hide_index=True
+                    mine[["brand", "model", "instrument_type", "serial_number", "created_at"]].rename(
+                        columns={"brand": "Make / brand", "model": "Model", "instrument_type": "Type",
+                                 "serial_number": "Serial number", "created_at": "Registered"}),
+                    hide_index=True,
                 )
 
             n = form_no("n_inst")
             with st.form(f"new_instrument_{n}"):
-                serial = st.text_input("Serial number *", key=f"inst_serial_{n}")
-                itype = st.text_input(
-                    "Instrument type * (e.g. Total Station, Auto Level, GPS)", key=f"inst_type_{n}"
-                )
+                c1, c2 = st.columns(2)
+                brand = c1.text_input("Make / brand *", placeholder="e.g. Topcon, Sokkia, Leica",
+                                      key=f"inst_brand_{n}")
+                model = c2.text_input("Model", placeholder="e.g. AT-B4A", key=f"inst_model_{n}")
+                itype = c1.selectbox("Instrument type *", config.INSTRUMENT_TYPES, key=f"inst_type_{n}")
+                other_type = c1.text_input("If Other, type name", key=f"inst_type_other_{n}")
+                serial = c2.text_input("Serial number *", key=f"inst_serial_{n}")
                 save_instrument = st.form_submit_button("Add instrument", type="primary")
 
             if save_instrument:
-                serial, itype = serial.strip(), itype.strip()
+                if itype == "Other":
+                    itype = other_type
+                serial, itype, brand, model = serial.strip(), itype.strip(), brand.strip(), model.strip()
                 errors = []
+                if not brand:
+                    errors.append("Make / brand is required.")
                 if not serial:
                     errors.append("Serial number is required.")
                 if not itype:
@@ -363,85 +386,17 @@ if active_section == "instruments":
                     try:
                         storage.append_row("instruments", {
                             "customer_id": cid, "serial_number": serial, "instrument_type": itype,
+                            "brand": brand, "model": model,
                         })
                         bump("n_inst")
-                        flash(f"Instrument {serial} ({itype}) added.")
+                        flash(f"Instrument {brand} {model} {itype} · {serial} added.".replace("  ", " "))
                         st.rerun()
                     except storage.StorageError as e:
                         st.error(str(e))
 
-# ======================= LOG A VISIT =======================
+# ======================= LOG A VISIT (JOB CARD) =======================
 if active_section == "visit":
-    st.subheader("Log a visit")
-    if not cust_ids:
-        st.info("Create a customer and add an instrument first.")
-    else:
-        cid = st.selectbox(
-            "Customer", cust_ids, index=None, placeholder="Select a customer",
-            format_func=lambda c: cust_labels[c], key="visit_customer",
-        )
-        if cid:
-            mine = instruments[instruments["customer_id"] == cid]
-            if mine.empty:
-                st.warning("This customer has no instruments yet. Add one in the Instruments tab first.")
-            else:
-                inst_labels = {
-                    r["instrument_id"]: f"{r['serial_number']} · {r['instrument_type']}"
-                    for _, r in mine.iterrows()
-                }
-                iid = st.selectbox(
-                    "Instrument", list(inst_labels), format_func=lambda i: inst_labels[i],
-                    key=f"visit_instrument_{cid}",
-                )
-
-                n = form_no("n_job")
-                with st.form(f"new_job_{n}"):
-                    reason = st.selectbox("Reason for visit", config.REASON_TYPES, key=f"job_reason_{n}")
-                    desc = st.text_area(
-                        "Description (required for Repair: describe what is broken)",
-                        key=f"job_desc_{n}",
-                    )
-                    save_job = st.form_submit_button("Save job", type="primary")
-
-                if save_job:
-                    desc = desc.strip()
-                    serial = mine.set_index("instrument_id").loc[iid, "serial_number"]
-                    open_jobs = jobs[(jobs["instrument_id"] == iid) & (jobs["status"] != config.STATUS_FINISHED)]
-                    if not open_jobs.empty:
-                        st.error(
-                            f"{serial} already has an open job ({open_jobs.iloc[0]['job_id']}, "
-                            f"{open_jobs.iloc[0]['status']})."
-                        )
-                    elif reason == "Repair" and not desc:
-                        st.error("Please describe what is broken.")
-                    else:
-                        try:
-                            stamp = storage.now_str()
-                            job = storage.append_job_with_status(
-                                {
-                                    "customer_id": cid,
-                                    "instrument_id": iid,
-                                    "serial_number": serial,
-                                    "reason_type": reason,
-                                    "description": desc,
-                                    "status": config.STATUS_AWAITING,
-                                    "logged_by": user["username"],
-                                    "logged_at": stamp,
-                                },
-                                {
-                                    "serial_number": serial,
-                                    "old_status": "",
-                                    "new_status": config.STATUS_AWAITING,
-                                    "changed_by": user["username"],
-                                    "changed_at": stamp,
-                                },
-                            )
-                            bump("n_job")
-                            flash(f"Job {job['job_id']} saved for {serial}. It will show on the Workshop dashboard.")
-                            st.rerun()
-                        except storage.StorageError as e:
-                            st.error(str(e))
-
+    docs_ui.render_job_card_builder(user, customers, instruments, jobs)
     st.divider()
     st.subheader("Recent jobs")
     if jobs.empty:
@@ -451,9 +406,17 @@ if active_section == "visit":
         recent = jobs.merge(names, on="customer_id", how="left")
         recent = recent.sort_values("logged_at", ascending=False).head(20)
         st.dataframe(
-            recent[["job_id", "customer", "serial_number", "reason_type", "status", "logged_at", "logged_by"]],
+            recent[["job_id", "card_id", "customer", "serial_number", "reason_type", "status", "logged_at",
+                    "logged_by"]],
             hide_index=True,
         )
+
+# ======================= WAYBILL / ARCHIVE =======================
+if active_section == "waybill":
+    docs_ui.render_waybill_builder(user, customers)
+
+if active_section == "archive":
+    docs_ui.render_archive(user)
 
 # ======================= READY FOR COLLECTION =======================
 def _ready_message(cust: dict, inst: dict, job: dict) -> str:
